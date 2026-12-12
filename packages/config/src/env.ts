@@ -35,6 +35,13 @@ export const CDP_URL = env["CDP_URL"] ?? `http://127.0.0.1:${envInt("QUARK_CDP_P
 
 /** Raw VNC endpoint (x11vnc); the noVNC page proxies to it. */
 export const VNC_URL = env["VNC_URL"] ?? "http://127.0.0.1:5900";
+/** Spawn local x11vnc lazily when `/vnc/ws` clients connect, and stop on idle. */
+export const VNC_ONDEMAND = envBool("VNC_ONDEMAND", true);
+/** How long to keep an on-demand x11vnc process alive after the last viewer disconnects. */
+export const VNC_IDLE_STOP_MS = envInt("VNC_IDLE_STOP_MS", 60_000);
+/** Binary and X11 display used when spawning on-demand x11vnc. */
+export const X11VNC_BIN = env["X11VNC_BIN"] ?? "x11vnc";
+export const VNC_DISPLAY = env["DISPLAY"] ?? ":0";
 /**
  * Optional override for the noVNC client assets. Empty (the default) serves the
  * bundled `@novnc/novnc` package; set it to use a distro package or a custom

@@ -3,7 +3,7 @@
 #
 # Reads configuration from the environment (populated by run-quark.sh):
 #   EXE             absolute path to QuarkCloudDrive.exe
-#   START_LNK       Windows-style .lnk path to start from (spark runtime) or empty
+#   START_LNK       legacy .lnk path indicator (spark runtime) or empty
 #   WINEPREFIX      prefix directory
 #   QUARK_EXTRA_ARGS extra Chromium flags
 #   WINE_BIN, WINESERVER_BIN
@@ -17,6 +17,7 @@ EXE="${EXE:?EXE is required}"
 WINE_BIN="${WINE_BIN:-/opt/deepin-wine8-stable/bin/wine}"
 WINESERVER_BIN="${WINESERVER_BIN:-/opt/deepin-wine8-stable/bin/wineserver}"
 START_LNK="${START_LNK:-}"
+QUARK_RUNTIME="${QUARK_RUNTIME:-spark}"
 DISPLAY="${DISPLAY:-:0}"
 WINEDEBUG="${WINEDEBUG:--all}"
 QUARK_EXTRA_ARGS="${QUARK_EXTRA_ARGS:-}"
@@ -25,6 +26,7 @@ QUARK_EXTRA_ARGS="${QUARK_EXTRA_ARGS:-}"
 export DISPLAY
 export LIBVA_DRIVER_NAME="${LIBVA_DRIVER_NAME:-}"
 export WINEDEBUG
+export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-winemenubuilder.exe=d;mscoree,mshtml=}"
 export XDG_RUNTIME_DIR="/tmp/runtime-wineuser"
 export ALSA_CONFIG_PATH="/tmp/runtime-wineuser/asoundrc"
 
@@ -47,11 +49,23 @@ if [ -z "${QUARK_DATA_DIR:-}" ]; then
     echo "QUARK_DATA_DIR is required to configure Quark settings" >&2
     exit 1
 fi
-if ! bun run \
-    /usr/local/bin/configure-quark-settings.ts "$QUARK_DATA_DIR"; then
+_cfg_script="/usr/local/bin/configure-quark-settings.ts"
+if [ ! -f "$_cfg_script" ] && [ -f "/opt/quark-app/app/scripts/configure-quark-settings.ts" ]; then
+    _cfg_script="/opt/quark-app/app/scripts/configure-quark-settings.ts"
+fi
+if ! bun run "$_cfg_script" "$QUARK_DATA_DIR"; then
     echo "Failed to configure Quark settings" >&2
     exit 1
 fi
+
+# Prune transient Chromium crash dumps, metrics histograms, and stale snapshots
+# before launching so Chromium does not mmap old `.pma` files into RAM.
+rm -rf \
+    "$QUARK_DATA_DIR/Crashpad/reports"/* \
+    "$QUARK_DATA_DIR/BrowserMetrics"/* \
+    "$QUARK_DATA_DIR/Snapshots" \
+    "$QUARK_DATA_DIR"/Snapshots.CHROME_DELETE* \
+    2>/dev/null || true
 
 "$WINESERVER_BIN" -k >/dev/null 2>&1 || true
 cd "$(dirname "$EXE")"
@@ -60,9 +74,12 @@ cd "$(dirname "$EXE")"
 # shellcheck disable=SC2206
 _extra=( $QUARK_EXTRA_ARGS )
 
-if [ -n "$START_LNK" ]; then
-    # Spark runtime — start via the .lnk so the launcher gets the right cwd.
-    exec "$WINE_BIN" 'C:\windows\command\start.exe' /Unix "$START_LNK" \
+if [ "$QUARK_RUNTIME" = "spark" ] || [ -n "$START_LNK" ]; then
+    # Execute QuarkCloudDrive.exe directly from its install directory with the
+    # exact argument carried by `夸克网盘.lnk` (`--launch-from=desktopicon`),
+    # avoiding an extra `start.exe /Unix` Wine wrapper process.
+    exec "$WINE_BIN" "$EXE" \
+        --launch-from=desktopicon \
         --no-sandbox \
         --remote-debugging-port="${QUARK_CDP_PORT:-9222}" \
         --remote-debugging-address=0.0.0.0 \

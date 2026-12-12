@@ -10,12 +10,15 @@ import { connect as netConnect, type Socket } from "node:net";
 import { log } from "@quark/config";
 import { devtoolsWsData } from "./devtools.ts";
 import { vncWsData } from "./vnc.ts";
+import { vncProcessManager } from "./vnc-process.ts";
 
 export interface VncData {
   kind: "vnc";
   hostname: string;
   port: number;
   tcp: Socket | null;
+  pending: Uint8Array[];
+  releaseVnc: (() => void) | null;
   closed: boolean;
 }
 
@@ -48,11 +51,15 @@ function teardown(data: WsData): void {
   if (data.closed) return;
   data.closed = true;
   if (data.kind === "vnc") {
+    data.pending.length = 0;
     try {
       data.tcp?.destroy();
     } catch {
       // already closed
     }
+    const release = data.releaseVnc;
+    data.releaseVnc = null;
+    release?.();
   } else {
     try {
       data.upstream?.close();
@@ -75,28 +82,49 @@ function closeAll(ws: Bun.ServerWebSocket<WsData>): void {
 /** noVNC: raw RFB over binary WS frames, bridged to the VNC TCP port. */
 function openVnc(ws: Bun.ServerWebSocket<VncData>): void {
   const data = ws.data;
-  const socket = netConnect({ host: data.hostname, port: data.port });
-
-  socket.on("connect", () => {
-    if (data.closed) {
-      socket.destroy();
+  void (async () => {
+    try {
+      const release = await vncProcessManager.acquire(data.hostname, data.port);
+      if (data.closed) {
+        release();
+        return;
+      }
+      data.releaseVnc = release;
+    } catch (error) {
+      log.error(`on-demand x11vnc start failed: ${error}`);
+      closeAll(ws);
       return;
     }
-    data.tcp = socket;
-  });
-  socket.on("data", (chunk: Uint8Array) => {
-    if (data.closed) return;
-    try {
-      ws.send(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength));
-    } catch {
+
+    const socket = netConnect({ host: data.hostname, port: data.port });
+
+    socket.on("connect", () => {
+      if (data.closed) {
+        socket.destroy();
+        return;
+      }
+      data.tcp = socket;
+      for (const frame of data.pending) {
+        socket.write(frame);
+      }
+      data.pending.length = 0;
+    });
+    socket.on("data", (chunk: Uint8Array) => {
+      if (data.closed) return;
+      try {
+        ws.send(
+          new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength),
+        );
+      } catch {
+        closeAll(ws);
+      }
+    });
+    socket.on("error", (error) => {
+      log.error(`vnc proxy connect failed: ${error}`);
       closeAll(ws);
-    }
-  });
-  socket.on("error", (error) => {
-    log.error(`vnc proxy connect failed: ${error}`);
-    closeAll(ws);
-  });
-  socket.on("close", () => closeAll(ws));
+    });
+    socket.on("close", () => closeAll(ws));
+  })();
 }
 
 /** DevTools: WS→WS relay onto the CDP proxy. */
@@ -144,12 +172,14 @@ export const websocket: Bun.WebSocketHandler<WsData> = {
     const data = ws.data;
     if (data.closed) return;
     if (data.kind === "vnc") {
-      if (!data.tcp) return;
-      data.tcp.write(
-        typeof message === "string"
-          ? textEncoder.encode(message)
-          : toUint8(message),
-      );
+      const payload = typeof message === "string"
+        ? textEncoder.encode(message)
+        : toUint8(message);
+      if (!data.tcp) {
+        data.pending.push(payload);
+        return;
+      }
+      data.tcp.write(payload);
       return;
     }
     const frame = typeof message === "string" ? message : toUint8(message);

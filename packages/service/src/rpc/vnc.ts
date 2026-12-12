@@ -12,8 +12,7 @@ import { Hono } from "hono";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve, sep } from "node:path";
-import { NOVNC_STATIC_DIR, VNC_URL } from "@quark/config";
-import { log } from "@quark/config";
+import { log, NOVNC_STATIC_DIR, VNC_URL } from "@quark/config";
 import type { VncData } from "./ws.ts";
 
 const MIME: Record<string, string> = {
@@ -161,7 +160,15 @@ vncApp.get("/vnc", (c) => c.redirect("/vnc/vnc_lite.html?path=vnc/ws"));
 export function vncWsData(req: Request): VncData | null {
   if (new URL(req.url).pathname !== "/vnc/ws") return null;
   const { hostname, port } = resolveVncTarget();
-  return { kind: "vnc", hostname, port, tcp: null, closed: false };
+  return {
+    kind: "vnc",
+    hostname,
+    port,
+    tcp: null,
+    pending: [],
+    releaseVnc: null,
+    closed: false,
+  };
 }
 
 // Static noVNC assets: the bundled package, or NOVNC_STATIC_DIR when set.

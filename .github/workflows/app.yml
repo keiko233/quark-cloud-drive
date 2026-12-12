@@ -31,13 +31,10 @@ jobs:
       - name: Install workspace dependencies
         run: bun install --frozen-lockfile
 
-      - name: Install Playwright Chromium
-        run: bun run playwright:install
-        working-directory: app
-
-      - name: Download Quark installer
-        run: bun run download-client
-        working-directory: app
+      - name: Typecheck and run unit tests
+        run: |
+          bun run check
+          bun run test
 
       - name: Restore Spark deb cache
         id: deb-cache
@@ -48,25 +45,6 @@ jobs:
 
       - name: Download Spark debs
         run: ./scripts/download-debs.sh
-        working-directory: app
-
-      - name: Compute Wine prefix cache key
-        id: wp-key
-        run: |
-          installer_sha="$(sha256sum private/installer.exe | awk '{print $1}' | cut -c1-16)"
-          deepin_sha="$(sha256sum app/.deb-cache/deepin-wine8.deb | awk '{print $1}' | cut -c1-16)"
-          echo "key=wineprefix-$installer_sha-$deepin_sha" >> "$GITHUB_OUTPUT"
-
-      - name: Restore Wine prefix cache
-        id: wp-cache
-        uses: actions/cache@v4
-        with:
-          path: app/wineprefix.tar.zst
-          key: ${{ steps.wp-key.outputs.key }}
-
-      - name: Prepare Wine prefix
-        if: steps.wp-cache.outputs.cache-hit != 'true'
-        run: ./scripts/prepare-wineprefix.sh
         working-directory: app
 
       - name: Set up Docker Buildx
@@ -94,6 +72,7 @@ jobs:
         with:
           context: .
           file: ./app/Dockerfile
+          target: production
           platforms: linux/amd64
           push: true
           tags: ${{ steps.meta.outputs.tags }}

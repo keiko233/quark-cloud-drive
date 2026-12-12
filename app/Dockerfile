@@ -1,122 +1,132 @@
 # syntax=docker/dockerfile:1
-# app — the single image for the whole app.
+# app — single multi-stage image for Quark Cloud Drive + Bun API/MCP runtime.
 #
-# One container, one entrypoint: the Wine/Electron Quark host plus the Bun
-# runtime that owns process management, the CDP proxy, the manager API, the
-# business API/MCP surface, the noVNC page and the idle policy. There is no
-# separate client container and no runtime split.
-#
-# Build context must be the repository root (the Dockerfile copies the whole
-# workspace so the @quark/* packages resolve). The 1.3 GB wineprefix.tar.zst is
-# a build artifact (gitignored); keep it under app/.
-# The runtime ships as a static binary copied out of the official image, so the
-# app keeps the Wine base and gains no second distribution.
+# Built directly on 64-bit `debian:bookworm-slim` instead of `scottyhardy/docker-wine`:
+#   - Drops Wine 11 (`winehq-stable`), 32-bit i386 multiarch libraries, Mono/Gecko,
+#     Firefox, XFCE4, xrdp, PulseAudio server, and the unused 3.07 GB `/opt/wineprefix`.
+#   - `deepin-wine8-stable` uses Wine 8 new-style 64-bit PE-WoW64 (`elf64-x86-64`),
+#     requiring only minimal 64-bit X11/GStreamer/TLS shared libraries.
+#   - Deduplicates `/opt/spark-bottle` and slims/patches `resources/app.asar` in
+#     an isolated extractor stage so `p7zip-full` never enters the runtime image.
+#   - Pass `--build-arg ENABLE_HW_GPU=1` to include Xorg + Mesa/VAAPI drivers for
+#     optional `QUARK_DISPLAY=xorg` hardware DRI3 rendering.
+
 FROM oven/bun:1.4.3 AS bun
 
-FROM scottyhardy/docker-wine:latest AS base
+FROM debian:bookworm-slim AS spark-extractor
 
-# Common runtime for both the manual installer environment and the final image.
-# Quark's current Chromium build exits with status 5 under Wine 11 in this
-# image. The old AUR package uses deepin-wine8-stable, so keep that runtime
-# available and run Quark through it.
-ENV RDP_SERVER=no \
-    TZ=Asia/Shanghai \
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+        ca-certificates \
+        dpkg \
+        p7zip-full && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
+COPY ./app/scripts/optimize-spark-bottle.ts /tmp/optimize-spark-bottle.ts
+
+RUN --mount=type=bind,source=app/.deb-cache/deepin-wine8.deb,target=/tmp/deepin-wine8.deb \
+    --mount=type=bind,source=app/.deb-cache/quark-spark.deb,target=/tmp/quark-spark.deb \
+    mkdir -p /tmp/deepin-deb /tmp/quark-spark /opt/spark-bottle && \
+    dpkg-deb -x /tmp/deepin-wine8.deb /tmp/deepin-deb && \
+    mv /tmp/deepin-deb/opt/deepin-wine8-stable /opt/deepin-wine8-stable && \
+    dpkg-deb -x /tmp/quark-spark.deb /tmp/quark-spark && \
+    7z x -y -o/opt/spark-bottle /tmp/quark-spark/opt/apps/cn.quarkclouddrive.spark/files/files.7z; \
+    rc=$?; ([ "$rc" -eq 0 ] || [ "$rc" -eq 2 ]) && \
+    mkdir -p /opt/spark-bottle/dosdevices && \
+    ln -sfn ../drive_c /opt/spark-bottle/dosdevices/c: && \
+    ln -sfn / /opt/spark-bottle/dosdevices/z: && \
+    /usr/local/bin/bun run /tmp/optimize-spark-bottle.ts /opt/spark-bottle /opt/deepin-wine8-stable && \
+    rm -rf /tmp/deepin-deb /tmp/quark-spark /tmp/optimize-spark-bottle.ts
+
+FROM debian:bookworm-slim AS base
+
+ARG ENABLE_HW_GPU=0
+
+ENV TZ=Asia/Shanghai \
     USER_UID=1000 \
     USER_GID=1000 \
     LANG=zh_CN.UTF-8 \
     LANGUAGE=zh_CN:zh \
     LC_ALL=zh_CN.UTF-8 \
-    WINEPREFIX=/opt/wineprefix \
+    WINEPREFIX=/opt/spark-bottle \
+    QUARK_RUNTIME=spark \
     WINEARCH=win64 \
     WINEDEBUG=-all \
     DISPLAY=:0 \
     WINE_BIN=/opt/deepin-wine8-stable/bin/wine \
     WINESERVER_BIN=/opt/deepin-wine8-stable/bin/wineserver
 
-# WINEDLLOVERRIDES is not set globally because the installer may need mscoree.
-# Suppress Mono/Gecko only during wineboot in the prepare script.
-RUN --mount=type=bind,source=app/.deb-cache/deepin-wine8.deb,target=/tmp/deepin-wine8.deb \
-    apt-get update && \
+RUN apt-get update && \
+    _hw_gpu_pkgs=""; \
+    if [ "$ENABLE_HW_GPU" = "1" ]; then \
+        _hw_gpu_pkgs="xserver-xorg-core libdrm2 libgl1-mesa-dri libva2 libva-drm2 libva-x11-2 intel-media-va-driver i965-va-driver"; \
+    fi && \
     apt-get install -y --no-install-recommends \
-        fonts-wqy-microhei \
-        fonts-wqy-zenhei \
-        locales \
-        x11vnc \
-        xdotool \
-        zstd \
-        p7zip-full \
-        curl \
         ca-certificates \
-        libdrm2 \
-        libva2 \
-        libva-drm2 \
-        libva-x11-2 \
-        libgl1-mesa-dri \
-        intel-media-va-driver \
-        i965-va-driver \
-        xserver-xorg-core \
-        libasound2-plugins \
+        curl \
+        fonts-wqy-microhei \
+        libasound2 \
         libcapi20-3 \
-        libgstreamer1.0-0 \
+        libdbus-1-3 \
+        libfontconfig1 \
+        libfreetype6 \
+        libgl1 \
+        libglib2.0-0 \
+        libgnutls30 \
+        libgphoto2-6 \
         libgstreamer-plugins-base1.0-0 \
+        libgstreamer1.0-0 \
+        libpcsclite1 \
         libpulse0 \
-        libsdl2-2.0-0 \
+        libsane1 \
+        libudev1 \
+        libusb-1.0-0 \
         libwayland-client0 \
+        libx11-6 \
         libxcomposite1 \
         libxcursor1 \
+        libxext6 \
         libxfixes3 \
         libxi6 \
         libxinerama1 \
+        libxkbcommon0 \
         libxrandr2 \
         libxrender1 \
         libxxf86vm1 \
-    && locale-gen zh_CN.UTF-8 \
-    && dpkg-deb -x /tmp/deepin-wine8.deb / \
-    && rm -rf /var/lib/apt/lists/* \
-    && (getent group 1000 >/dev/null || groupadd -g 1000 wineuser) \
-    && (id -u wineuser >/dev/null 2>&1 || useradd -u 1000 -g 1000 -m -s /bin/bash wineuser) \
-    && mkdir -p /opt/wineprefix /tmp/.X11-unix \
-    && chown wineuser:wineuser /opt/wineprefix \
-    && chmod 1777 /tmp/.X11-unix \
-    && mkdir -p /etc/X11 \
-    && cat > /etc/X11/xorg-headless.conf <<'XORGEOF'
-Section "ServerFlags"
-    Option "AutoAddDevices"  "false"
-    Option "AutoEnableDevices" "false"
-    Option "AllowEmptyInput" "true"
-    Option "DontVTSwitch"    "true"
-EndSection
+        locales \
+        procps \
+        x11vnc \
+        xauth \
+        xdotool \
+        xvfb \
+        $_hw_gpu_pkgs && \
+    sed -i 's/^# *\(zh_CN\.UTF-8 UTF-8\)/\1/' /etc/locale.gen && \
+    locale-gen && \
+    rm -rf /var/lib/apt/lists/* /usr/share/doc/* /usr/share/man/* && \
+    (getent group 1000 >/dev/null || groupadd -g 1000 wineuser) && \
+    (id -u wineuser >/dev/null 2>&1 || useradd -u 1000 -g 1000 -m -s /bin/bash wineuser) && \
+    mkdir -p /tmp/.X11-unix && \
+    chmod 1777 /tmp/.X11-unix
 
-Section "Device"
-    Identifier "GPU"
-    Driver     "modesetting"
-    Option     "DRI" "3"
-EndSection
+COPY --from=spark-extractor /opt/deepin-wine8-stable /opt/deepin-wine8-stable
+RUN printf '/opt/deepin-wine8-stable/lib\n/opt/deepin-wine8-stable/lib64\n' \
+        > /etc/ld.so.conf.d/deepin-wine8.conf && \
+    ldconfig
 
-Section "Monitor"
-    Identifier "Monitor0"
-    HorizSync   28-80
-    VertRefresh 48-75
-EndSection
-
-Section "Screen"
-    Identifier "Screen0"
-    Device     "GPU"
-    Monitor    "Monitor0"
-    DefaultDepth 24
-    SubSection "Display"
-        Depth  24
-        Modes  "1280x720"
-    EndSubSection
-EndSection
-XORGEOF
-
-# Bun runtime for the whole app. Pinned: every migration spike, the test suite
-# and the CDP proxy's socket behaviour were verified against this exact release.
+# Copy Bun binary once and preserve `bunx` as a symlink instead of duplicating 85 MiB.
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
-COPY --from=bun /usr/local/bin/bunx /usr/local/bin/bunx
+RUN ln -sfn /usr/local/bin/bun /usr/local/bin/bunx
 
+# Optional manual installer stage used only by `app/scripts/prepare-wineprefix.sh`.
 FROM base AS install-debug
+
+ENV WINEPREFIX=/opt/wineprefix
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends zstd && \
+    rm -rf /var/lib/apt/lists/* && \
+    mkdir -p /opt/wineprefix && \
+    chown wineuser:wineuser /opt/wineprefix
 
 COPY --chown=wineuser:wineuser ./private/installer.exe /tmp/installer.exe
 COPY --chown=wineuser:wineuser ./app/cjk-fonts.reg /tmp/cjk-fonts.reg
@@ -124,42 +134,22 @@ COPY --chown=wineuser:wineuser ./app/cjk-fonts.reg /tmp/cjk-fonts.reg
 USER root
 
 CMD rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 && \
-    Xvfb :0 -screen 0 1024x768x16 -ac & \
+    Xvfb :0 -screen 0 1024x768x16 -ac -nolisten tcp -extension GLX & \
     sleep 2 && \
-    x11vnc -display :0 -forever -nopw -rfbport 5900 -cursor most -quiet & \
+    x11vnc -display :0 -forever -nopw -rfbport 5900 -cursor most -noxdamage -quiet & \
     tail -f /dev/null
 
 FROM base AS runtime
 
-RUN --mount=type=bind,source=app/wineprefix.tar.zst,target=/tmp/wineprefix.tar.zst \
-    --mount=type=bind,source=app/.deb-cache/quark-spark.deb,target=/tmp/quark-spark.deb \
-    rm -rf /opt/wineprefix && \
-    mkdir -p /opt/wineprefix && \
-    tar --zstd -xf /tmp/wineprefix.tar.zst -C /opt/wineprefix && \
-    mkdir -p /tmp/quark-spark /opt/spark-bottle && \
-    dpkg-deb -x /tmp/quark-spark.deb /tmp/quark-spark && \
-    7z x -y -o/opt/spark-bottle /tmp/quark-spark/opt/apps/cn.quarkclouddrive.spark/files/files.7z; \
-    rc=$?; ([ "$rc" -eq 0 ] || [ "$rc" -eq 2 ]) && \
-    rm -rf /opt/spark-bottle/drive_c/users/wineuser && \
-    cp -a /opt/spark-bottle/drive_c/users/@current_user@ /opt/spark-bottle/drive_c/users/wineuser && \
-    mkdir -p /opt/spark-bottle/dosdevices && \
-    ln -sfn ../drive_c /opt/spark-bottle/dosdevices/c: && \
-    ln -sfn / /opt/spark-bottle/dosdevices/z: && \
-    chown -R wineuser:wineuser /opt/wineprefix && \
-    chown -R wineuser:wineuser /opt/spark-bottle && \
-    rm -rf /tmp/quark-spark
+COPY --from=spark-extractor --chown=wineuser:wineuser /opt/spark-bottle /opt/spark-bottle
 
 COPY ./app/scripts/run-quark.sh /usr/local/bin/run-quark.sh
 COPY ./app/scripts/launch-quark.sh /usr/local/bin/launch-quark.sh
 COPY ./app/scripts/configure-quark-settings.ts /usr/local/bin/configure-quark-settings.ts
 
-# The app + workspace sources. The image runs with cwd=/opt/quark-app, which is
-# also where the KV file lands by default (./data/kv.sqlite3).
 WORKDIR /opt/quark-app
 
-# Manifests first, so the dependency layer only rebuilds when one of them moves.
-# playwright is a runtime dependency (CDP attach) but never launches a browser,
-# so the browser download is skipped.
+# Workspace manifests first so dependency layers cache independently of source edits.
 COPY ./package.json ./bun.lock /opt/quark-app/
 COPY ./app/package.json /opt/quark-app/app/package.json
 COPY ./packages/config/package.json /opt/quark-app/packages/config/package.json
@@ -167,20 +157,15 @@ COPY ./packages/contract/package.json /opt/quark-app/packages/contract/package.j
 COPY ./packages/drive/package.json /opt/quark-app/packages/drive/package.json
 COPY ./packages/manager/package.json /opt/quark-app/packages/manager/package.json
 COPY ./packages/service/package.json /opt/quark-app/packages/service/package.json
-ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
-RUN bun install --frozen-lockfile --production
+RUN bun install --frozen-lockfile --production && \
+    rm -rf /root/.bun/install/cache
 
-# Only the runtime sources. The 1.3 GB wineprefix.tar.zst is bind-mounted from
-# the build context above, and private/installer.exe/.deb-cache are build-time only, so
-# baking ./app wholesale would add ~1.5 GB to the image for nothing.
+# Copy only runtime sources (omits build-time scripts, tests, and dev installer fetchers).
 COPY ./app/src /opt/quark-app/app/src
-COPY ./app/download-client.ts /opt/quark-app/app/download-client.ts
 COPY ./packages /opt/quark-app/packages
 
-RUN chmod +x /usr/local/bin/run-quark.sh \
-                /usr/local/bin/launch-quark.sh
-
-# 3000 serves REST, MCP, noVNC and DevTools. 9223 is for local dev CDP.
+RUN find /opt/quark-app/packages -name '*.test.ts' -delete && \
+    chmod +x /usr/local/bin/run-quark.sh /usr/local/bin/launch-quark.sh
 
 USER root
 
@@ -188,13 +173,11 @@ EXPOSE 3000 9223
 
 ENTRYPOINT ["/usr/local/bin/run-quark.sh"]
 
-# Development reuses the exact Wine/runtime layer, but runs the bind-mounted
-# workspace through the Bun watcher. Production is kept as the final
-# stage so a plain `docker build` still produces the runtime image.
 FROM runtime AS dev
 COPY ./app/scripts/dev-entrypoint.sh /usr/local/bin/dev-entrypoint.sh
 RUN chmod +x /usr/local/bin/dev-entrypoint.sh && \
-    bun install --frozen-lockfile
+    bun install --frozen-lockfile && \
+    rm -rf /root/.bun/install/cache
 ENV QUARK_DEV=1
 
 FROM runtime AS production

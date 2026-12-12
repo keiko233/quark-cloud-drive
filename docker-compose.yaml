@@ -5,6 +5,9 @@ services:
     build:
       context: .
       dockerfile: app/Dockerfile
+      target: production
+      args:
+        ENABLE_HW_GPU: "${ENABLE_HW_GPU:-0}"
     image: ghcr.io/keiko233/quark-cloud-drive:latest
     container_name: quark-cloud-drive
     hostname: quark-cloud-drive
@@ -18,22 +21,27 @@ services:
       SERVER_PORT: "3000"
       CDP_PROXY_PORT: "9223"
       QUARK_AUTOSTART: "${QUARK_AUTOSTART:-true}"
+      BUN_JSC_FORCE_RAM_SIZE: "${BUN_JSC_FORCE_RAM_SIZE:-268435456}"
+
+      # Spawn x11vnc lazily only when a browser connects to `/vnc`.
+      VNC_ONDEMAND: "${VNC_ONDEMAND:-true}"
+      VNC_IDLE_STOP_MS: "${VNC_IDLE_STOP_MS:-60000}"
 
       # The KV store (task history + runtime settings) lives in the app-data volume.
       QUARK_KV_PATH: "${QUARK_KV_PATH:-./data/kv.sqlite3}"
       LOG_LEVEL: "${LOG_LEVEL:-info}"
 
       RECONNECT_INTERVAL_MS: "${RECONNECT_INTERVAL_MS:-5000}"
-      CLIENT_IDLE_MINIMIZE_AFTER_MS: "${CLIENT_IDLE_MINIMIZE_AFTER_MS:-300000}"
-      CLIENT_IDLE_STOP_AFTER_MS: "${CLIENT_IDLE_STOP_AFTER_MS:-900000}"
-      CLIENT_IDLE_CHECK_INTERVAL_MS: "${CLIENT_IDLE_CHECK_INTERVAL_MS:-30000}"
+      CLIENT_IDLE_MINIMIZE_AFTER_MS: "${CLIENT_IDLE_MINIMIZE_AFTER_MS:-120000}"
+      CLIENT_IDLE_STOP_AFTER_MS: "${CLIENT_IDLE_STOP_AFTER_MS:-300000}"
+      CLIENT_IDLE_CHECK_INTERVAL_MS: "${CLIENT_IDLE_CHECK_INTERVAL_MS:-15000}"
+      CLIENT_STOP_WHEN_LOGGED_OUT: "${CLIENT_STOP_WHEN_LOGGED_OUT:-true}"
 
     ports:
       # Public API + manager API + OpenAPI docs + MCP + noVNC page.
       - "${SERVER_PORT:-3000}:3000"
     volumes:
-      # Spark/AUR runtime data. This is the default runtime because the current
-      # 6.6.7 installer crashes before creating a visible Electron window.
+      # Spark runtime data and downloads directory.
       - ./wine-data-spark:/opt/spark-bottle/drive_c/users/wineuser/Application Data/quark-cloud-drive
       - ./downloads:/opt/spark-bottle/drive_c/users/wineuser/Downloads
       # The KV store (task/download history) survives container restarts.
@@ -43,8 +51,8 @@ services:
       - seccomp:unconfined
 
     cpus: "${DOCKER_CPUS:-2.0}"
-    mem_limit: "${DOCKER_MEMORY:-4g}"
-    shm_size: "2gb"
+    mem_limit: "${DOCKER_MEMORY:-768m}"
+    shm_size: "${DOCKER_SHM_SIZE:-256m}"
 
     healthcheck:
       # The app process is the health signal: when Quark is idle-stopped the

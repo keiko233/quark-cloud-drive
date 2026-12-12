@@ -1,10 +1,10 @@
 # quark-cloud-drive
 
 Run Quark Cloud Drive unattended in a container and operate it through REST or
-MCP. The container uses a virtual display (Xvfb) by default and needs no host
-GPU or desktop. Wine/Electron still runs inside the container: it owns the
-Quark login session and the native downloader. Only QR sign-in interacts with
-the window.
+MCP. The container uses a headless virtual display (`Xvfb` without software GLX)
+on a slim 64-bit `debian:bookworm-slim` base by default and needs no host GPU or
+desktop. Wine/Electron runs only while active: it owns the Quark login session
+and the native downloader, and sleeps automatically when idle.
 
 ## Architecture
 
@@ -18,7 +18,7 @@ flowchart LR
     Service --> Drive["Drive actions"]
     Drive --> API["Quark JSON API"]
     Drive --> Native["Quark native downloader"]
-    Service --> Session["CDP session"]
+    Service --> Session["Lightweight native CDP session"]
     Session --> Quark["Wine / Electron on Xvfb"]
     API -. authenticated renderer transport .- Quark
     Native -. native store calls .- Quark
@@ -28,13 +28,16 @@ flowchart LR
 
 - [Drive API](packages/drive/src/api) builds and parses Quark's API calls against
   a transport interface. The [renderer adapter](packages/drive/src/browser/renderer-http.ts)
-  uses Quark's existing network stack and cookies. Native transfers call the
-  download store directly. Neither path clicks through the UI.
+  uses Quark's existing network stack and cookies over a lightweight Bun
+  `WebSocket` [CDP client](packages/drive/src/browser/cdp-client.ts) without
+  loading Playwright or enabling heavy DevTools inspector domains. Native
+  transfers call the download store directly. Neither path clicks through the UI.
 - [Service](packages/service/src) owns sign-in, session attachment, the idle
-  policy, and the REST and MCP adapters. Both adapters call the same handlers.
-- [Manager](packages/manager/src) runs in the same Bun process. It serializes
-  Wine lifecycle and window operations. The diagnostic CDP proxy supports
-  DevTools; normal service requests attach to Quark's internal CDP port.
+  policy, on-demand `x11vnc` lifecycle, and the REST and MCP adapters. Both
+  adapters call the same handlers.
+- [Manager](packages/manager/src) runs in the same Bun process (`bun --smol`). It
+  serializes Wine lifecycle and window operations. The diagnostic CDP proxy
+  supports DevTools; normal service requests attach to Quark's internal CDP port.
 
 ## Run
 
@@ -46,23 +49,38 @@ docker compose up --build
 - OpenAPI: `http://localhost:3000/` and `/spec.json`
 - MCP (Streamable HTTP): `http://localhost:3000/mcp`
 - Sign-in: `GET /login/qrcode` returns a PNG. Scan it with Quark, then check
-  `GET /login/status`. `/vnc` is available if you need the full login window.
+  `GET /login/status`. `/vnc` is available if you need the full login window
+  (`x11vnc` spawns lazily when `/vnc` connects and exits 60s after disconnect).
 - Diagnostics: `/healthz`, `/status`, `/events`, `/history`, and `/devtools`.
   The default Compose file publishes one HTTP port. The development overlay
   also exposes CDP on the host's loopback interface.
 
 The default Spark runtime uses `./wine-data-spark` for the Quark profile,
 `./downloads` for files, and the `app-data` volume for runtime settings and
-operation history. The launcher sets Quark's download directory to
-`C:\users\wineuser\Downloads` and disables the floating window. To use GPU
-acceleration, set `QUARK_DISPLAY=xorg` and mount `/dev/dri` via a Compose override.
+operation history. The launcher pins Quark's download directory to
+`C:\users\wineuser\Downloads` and disables background widgets, clipboard
+polling, notifications, and shell integrations.
 
-Idle shutdown leaves the API running. The next drive request can start Quark;
-an explicit `POST /manager/stop` keeps it stopped until `/manager/start` or
-`/manager/restart`. Active local downloads and cloud tasks are considered when
-deciding whether to idle. `GET/PATCH /config` controls the persisted idle policy.
-`QUARK_AUTOSTART=false` disables startup at boot, while drive requests can still
-wake the client.
+### Resource footprint and GPU opt-in
+
+- **Idle sleep**: By default, Quark minimizes after 2 minutes of inactivity
+  (`CLIENT_IDLE_MINIMIZE_AFTER_MS=120000`) and stops Wine/Electron after 5
+  minutes (`CLIENT_IDLE_STOP_AFTER_MS=300000`), dropping idle container memory
+  to ~60–80 MiB (`Xvfb` + `bun --smol`) while keeping REST/MCP online and
+  auto-waking on the next drive request. Explicit `CLIENT_IDLE_*` environment
+  variables reconcile onto persisted SQLite config on container startup, and
+  `GET/PATCH /config` adjusts them live.
+- **Active memory**: Compose defaults to `DOCKER_MEMORY=768m`,
+  `DOCKER_SHM_SIZE=256m`, and `BUN_JSC_FORCE_RAM_SIZE=268435456`.
+- **Hardware GPU acceleration (optional)**: The default image omits Xorg, Mesa
+  DRI, and VAAPI drivers to keep the image compact. To build with hardware
+  rendering support, set `ENABLE_HW_GPU=1` at build time, set
+  `QUARK_DISPLAY=xorg`, and mount `/dev/dri` via a Compose override.
+
+Idle shutdown leaves the API running. An explicit `POST /manager/stop` keeps
+Quark stopped until `/manager/start` or `/manager/restart`. Active local
+downloads and cloud tasks prevent idle sleep. `QUARK_AUTOSTART=false` disables
+startup at boot while allowing drive requests to wake the client on demand.
 
 ## API v2
 

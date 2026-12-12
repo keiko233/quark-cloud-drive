@@ -104,15 +104,15 @@ export const QUARK_PROCESS_PATTERNS = (env["QUARK_PROCESS_PATTERNS"] ?? "")
 
 export const IDLE_MINIMIZE_AFTER_MS = envInt(
   "CLIENT_IDLE_MINIMIZE_AFTER_MS",
-  300_000,
+  120_000,
 );
 export const IDLE_STOP_AFTER_MS = envInt(
   "CLIENT_IDLE_STOP_AFTER_MS",
-  900_000,
+  300_000,
 );
 export const IDLE_CHECK_INTERVAL_MS = envInt(
   "CLIENT_IDLE_CHECK_INTERVAL_MS",
-  30_000,
+  15_000,
 );
 
 // ── Operation queue ─────────────────────────────────────────────────────────

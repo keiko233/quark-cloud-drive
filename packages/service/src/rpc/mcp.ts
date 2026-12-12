@@ -1,7 +1,12 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { call, isProcedure, ORPCError } from "@orpc/server";
+import {
+  type AnyProcedure,
+  call,
+  isProcedure,
+  ORPCError,
+} from "@orpc/server";
 import { z } from "zod";
 import { clientRouter } from "./router.ts";
 
@@ -39,23 +44,47 @@ function toolInput(schema: unknown) {
   };
 }
 
-function createMcpServer(): McpServer {
-  const mcp = new McpServer({ name: "quark-cloud-drive", version: "2.0.0" }, { instructions });
+interface CachedMcpToolDescriptor {
+  readonly name: string;
+  readonly description: string | undefined;
+  readonly inputSchema: z.ZodObject<z.ZodRawShape>;
+  readonly annotations: { readonly readOnlyHint: boolean };
+  readonly wrap: (args: Record<string, unknown>) => unknown;
+  readonly procedure: AnyProcedure;
+}
 
+const MCP_TOOL_DESCRIPTORS: readonly CachedMcpToolDescriptor[] = (() => {
+  const descriptors: CachedMcpToolDescriptor[] = [];
   for (const [key, procedure] of Object.entries(clientRouter)) {
     if (!isProcedure(procedure)) continue;
     const def = procedure["~orpc"];
     if (!(def.meta as { mcp?: { tool?: boolean } } | undefined)?.mcp?.tool) continue;
 
     const input = toolInput(def.inputSchema);
-    mcp.registerTool(snake(key), {
+    descriptors.push({
+      name: snake(key),
       description: def.route.description,
       inputSchema: input.schema,
       annotations: { readOnlyHint: def.route.method === "GET" && key !== "loginQRCode" },
+      wrap: input.wrap,
+      procedure,
+    });
+  }
+  return descriptors;
+})();
+
+function createMcpServer(): McpServer {
+  const mcp = new McpServer({ name: "quark-cloud-drive", version: "2.0.0" }, { instructions });
+
+  for (const descriptor of MCP_TOOL_DESCRIPTORS) {
+    mcp.registerTool(descriptor.name, {
+      description: descriptor.description,
+      inputSchema: descriptor.inputSchema,
+      annotations: descriptor.annotations,
     }, async (args: Record<string, unknown>, { signal }: { signal: AbortSignal }): Promise<CallToolResult> => {
       try {
         const result: unknown = await call(
-          procedure, input.wrap(args) as never, { context: {}, signal },
+          descriptor.procedure, descriptor.wrap(args) as never, { context: {}, signal },
         );
         if (result instanceof File) {
           return { content: [{

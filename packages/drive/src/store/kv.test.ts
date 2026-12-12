@@ -37,6 +37,25 @@ test("KvStore: record and list tasks (newest first)", async () => {
   store.close();
 });
 
+test("KvStore: listTasks honors SQL limit and secondary id ordering", async () => {
+  const store = await freshStore();
+  const ts = Date.now() + 5_000;
+  for (const key of ["task:1", "task:2", "task:3"]) {
+    await store.recordTask({
+      key,
+      label: key,
+      status: "done",
+      startedAt: ts,
+      endedAt: ts + 10,
+    });
+  }
+
+  const limited = await store.listTasks(2);
+  assertEquals(limited.map((item) => item.key), ["task:3", "task:2"]);
+  assertEquals(await store.listTasks(0), []);
+  store.close();
+});
+
 test("KvStore: settings round-trip", async () => {
   const store = await freshStore();
   assertEquals(await store.getSetting("never"), null);

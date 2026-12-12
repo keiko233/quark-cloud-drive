@@ -12,7 +12,6 @@
   "dependencies": {
     "@orpc/server": "^1.15.0",
     "@quark/config": "workspace:*",
-    "@quark/contract": "workspace:*",
-    "playwright": "^1.62.1"
+    "@quark/contract": "workspace:*"
   }
 }

@@ -1,8 +1,7 @@
 import assert, { deepStrictEqual as assertEquals } from "node:assert/strict";
 import { test } from "bun:test";
 import { OpenAPIHandler } from "@orpc/openapi/fetch";
-import type { Browser } from "playwright";
-import { kvStore, QUARK_HOME_PAGE_URL, setBrowser } from "@quark/drive";
+import { type CdpBrowser, kvStore, QUARK_HOME_PAGE_URL, setBrowser } from "@quark/drive";
 import { handleMcpRequest } from "./mcp.ts";
 import { clientRouter } from "./router.ts";
 
@@ -130,7 +129,7 @@ test("MCP and REST share native downloads and verify the same share task", async
   setBrowser({
     isConnected: () => true,
     contexts: () => [{ pages: () => [page] }],
-  } as unknown as Browser);
+  } as unknown as CdpBrowser);
 
   try {
     const download = await tool("start_download", { fid: "file-1" });

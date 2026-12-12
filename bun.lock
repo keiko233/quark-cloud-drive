@@ -6,6 +6,7 @@
       "name": "quark-cloud-drive",
       "devDependencies": {
         "@types/bun": "^1.3.0",
+        "playwright": "^1.62.1",
         "typescript": "^5.9.3",
       },
     },
@@ -17,7 +18,6 @@
         "@quark/drive": "workspace:*",
         "@quark/manager": "workspace:*",
         "@quark/service": "workspace:*",
-        "playwright": "^1.62.1",
       },
     },
     "packages/config": {
@@ -39,7 +39,6 @@
         "@orpc/server": "^1.15.0",
         "@quark/config": "workspace:*",
         "@quark/contract": "workspace:*",
-        "playwright": "^1.62.1",
       },
     },
     "packages/manager": {
@@ -65,7 +64,6 @@
         "@quark/drive": "workspace:*",
         "@quark/manager": "workspace:*",
         "hono": "^4.13.5",
-        "playwright": "^1.62.1",
         "zod": "^4.5.4",
       },
     },

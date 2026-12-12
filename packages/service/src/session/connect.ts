@@ -1,10 +1,13 @@
-import { chromium, type Browser, type Page } from "playwright";
 import { CDP_URL, log } from "@quark/config";
 import {
+  type CdpBrowser,
+  type CdpPage,
   clearBrowser,
+  connectOverCdp,
   getBrowser,
   QUARK_HOME_PAGE_URL,
   QUARK_LOGIN_PAGE_URL,
+  QUARK_MEMBER_PAGE_URL,
   readLoginStateRaw,
   setBrowser,
 } from "@quark/drive";
@@ -26,8 +29,19 @@ export function connect(): Promise<void> {
   return pending;
 }
 
+async function pruneBackgroundRenderers(browser: CdpBrowser): Promise<void> {
+  if (!browser.closeExtraPages) return;
+  const keep = readLoginStateRaw() === "logged_in"
+    ? [QUARK_HOME_PAGE_URL]
+    : [QUARK_HOME_PAGE_URL, QUARK_LOGIN_PAGE_URL, QUARK_MEMBER_PAGE_URL];
+  const closed = await browser.closeExtraPages(keep).catch(() => 0);
+  if (closed > 0) {
+    log.info(`Pruned ${closed} non-essential Quark renderer target(s)`);
+  }
+}
+
 async function attach(): Promise<void> {
-  let browser: Browser | undefined;
+  let browser: CdpBrowser | undefined;
   try {
     const existing = getBrowser();
     if (existing.isConnected()) browser = existing;
@@ -36,10 +50,11 @@ async function attach(): Promise<void> {
   }
   if (browser) {
     if (readLoginStateRaw() === "unknown") await waitForRenderer(browser);
+    await pruneBackgroundRenderers(browser);
     return;
   }
 
-  const attached = await chromium.connectOverCDP(CDP_URL, { timeout: 5_000, noDefaults: true });
+  const attached = await connectOverCdp(CDP_URL, { timeoutMs: 5_000 });
   try {
     await waitForRenderer(attached);
     if (!attached.isConnected()) throw new Error("Quark disconnected during startup");
@@ -48,7 +63,7 @@ async function attach(): Promise<void> {
       log.debug("Quark CDP disconnected");
     });
     setBrowser(attached);
-    const trackPage = (page: Page) => {
+    const trackPage = (page: CdpPage) => {
       page.on("crash", () => {
         if (![QUARK_HOME_PAGE_URL, QUARK_LOGIN_PAGE_URL].some((url) => page.url().includes(url))) return;
         log.warn("Quark renderer crashed; dropping the stale attachment");
@@ -60,6 +75,7 @@ async function attach(): Promise<void> {
       for (const page of context.pages()) trackPage(page);
       context.on("page", trackPage);
     }
+    await pruneBackgroundRenderers(attached);
   } catch (error) {
     await attached.close().catch(() => {});
     throw error;
@@ -68,7 +84,7 @@ async function attach(): Promise<void> {
 
 /** Home readiness is the native API, not window pixels or DOM content. */
 export async function waitForRenderer(
-  browser: Browser,
+  browser: CdpBrowser,
   { timeoutMs = 30_000, pollMs = 500 } = {},
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;

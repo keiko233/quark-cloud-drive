@@ -1,5 +1,5 @@
-import type { Page } from "playwright";
 import {
+  type CdpPage,
   findPageByUrl,
   getBrowserContext,
   getOperationQueue,
@@ -12,7 +12,7 @@ import { clearLoggedOutStopMarker } from "../monitor/status.ts";
 import { sleeper } from "../rpc/runtime.ts";
 
 /** Only sign-in interacts with the Quark window. */
-async function findLoginPage(): Promise<Page> {
+async function findLoginPage(): Promise<CdpPage> {
   const context = getBrowserContext();
   const existing = findPageByUrl(context, QUARK_LOGIN_PAGE_URL) ??
     findPageByUrl(context, QUARK_MEMBER_PAGE_URL);
@@ -42,8 +42,8 @@ async function findLoginPage(): Promise<Page> {
   return page;
 }
 
-/** Export the rendered QR pixels without Playwright's locator screenshot. */
-async function readLoginQrPng(page: Page): Promise<Uint8Array> {
+/** Export the rendered QR pixels without a browser screenshot call. */
+async function readLoginQrPng(page: CdpPage): Promise<Uint8Array> {
   const handle = await page.waitForFunction(() => {
     const source = document.querySelector<HTMLCanvasElement>(
       ".qrcode-display canvas, .qrcode-container canvas",

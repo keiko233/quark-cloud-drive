@@ -1,4 +1,4 @@
-import type { Page } from "playwright";
+import type { CdpPage } from "./cdp-client.ts";
 import {
   DEFAULT_QUARK_TIMEOUT_MS,
   QuarkApiError,
@@ -10,7 +10,7 @@ const RENDERER_HEADERS = { accept: "application/json, text/plain, */*" };
 
 /** Use the app's network stack and authenticated cookie jar without DOM access. */
 export async function requestInRenderer(
-  page: Page,
+  page: Pick<CdpPage, "evaluate">,
   request: QuarkRequest,
 ): Promise<QuarkHttpResponse> {
   const { method = "GET", url, body, timeoutMs = DEFAULT_QUARK_TIMEOUT_MS } =

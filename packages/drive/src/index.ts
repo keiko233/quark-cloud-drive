@@ -16,6 +16,14 @@ export {
   getAccount,
 } from "./actions/index.ts";
 export { getQuarkTransport } from "./actions/quark-session.ts";
+export { connectOverCdp } from "./browser/cdp-client.ts";
+export type {
+  CdpBrowser,
+  CdpBrowserContext,
+  CdpMouse,
+  CdpPage,
+  CdpValueHandle,
+} from "./browser/cdp-client.ts";
 export {
   clearBrowser,
   getBrowser,

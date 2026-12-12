@@ -1,4 +1,4 @@
-import type { Page } from "playwright";
+import type { CdpPage } from "./cdp-client.ts";
 import type {
   QuarkDownloadStatus,
   QuarkDownloadTask,
@@ -11,8 +11,8 @@ export const QUARK_PARTIAL_DOWNLOAD_SUFFIX = ".qkdownloading";
 type JsonObject = Record<string, unknown>;
 
 // Everything below runs inside `page.evaluate`, so the helpers are inlined and
-// only type aliases are shared: Playwright ships the function source alone and
-// module-scope values would not exist in the renderer.
+// only type aliases are shared: the CDP client ships the function source alone
+// and module-scope values would not exist in the renderer.
 
 /** Shape of the renderer-side store these actions drive. */
 type RendererStore = {
@@ -101,7 +101,7 @@ export interface QuarkLocalDownloadStart {
  * Ask the app for its default Downloads directory. Resolved inside the
  * renderer, so it follows the app's own home rather than the client host's.
  */
-export async function resolveDownloadDirInBrowser(page: Page): Promise<string> {
+export async function resolveDownloadDirInBrowser(page: CdpPage): Promise<string> {
   return await page.evaluate(() => {
     const req = (window as unknown as { require: (id: string) => unknown })
       .require;
@@ -117,7 +117,7 @@ export async function resolveDownloadDirInBrowser(page: Page): Promise<string> {
  * directory (joining the stored name is the app's job).
  */
 export async function startQuarkDownloadInBrowser(
-  page: Page,
+  page: CdpPage,
   spec: QuarkLocalDownloadSpec,
 ): Promise<QuarkLocalDownloadStart> {
   return await page.evaluate((input) => {
@@ -193,7 +193,7 @@ export interface QuarkLocalDownloadSnapshot {
  * CDP boundary; everything else stays in the renderer.
  */
 export async function readQuarkDownloadQueueInBrowser(
-  page: Page,
+  page: CdpPage,
 ): Promise<QuarkLocalDownloadSnapshot> {
   return await page.evaluate(() => {
     const store = (window as unknown as {
@@ -227,7 +227,7 @@ export async function readQuarkDownloadQueueInBrowser(
   });
 }
 
-export async function hasActiveQuarkDownloadsInBrowser(page: Page): Promise<boolean> {
+export async function hasActiveQuarkDownloadsInBrowser(page: CdpPage): Promise<boolean> {
   return page.evaluate(() => {
     const { store } = window as unknown as { store: RendererStore };
     const { transportTasks } = store.getState().downloadTask as {
@@ -257,7 +257,7 @@ export interface QuarkLocalDownloadControlResult {
  * transfer, drops it from the app's list. Exact-path partial cleanup is best effort.
  */
 export async function controlQuarkDownloadInBrowser(
-  page: Page,
+  page: CdpPage,
   input: QuarkLocalDownloadControl,
 ): Promise<QuarkLocalDownloadControlResult> {
   return await page.evaluate(async (control) => {

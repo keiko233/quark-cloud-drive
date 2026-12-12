@@ -1,14 +1,17 @@
 import { strict as assert } from "node:assert";
 import { test } from "bun:test";
-import type { Browser } from "playwright";
-import { QUARK_HOME_PAGE_URL, QUARK_LOGIN_PAGE_URL } from "@quark/drive";
+import {
+  type CdpBrowser,
+  QUARK_HOME_PAGE_URL,
+  QUARK_LOGIN_PAGE_URL,
+} from "@quark/drive";
 import { waitForRenderer } from "./connect.ts";
 
-function browserWith(url: string, evaluate: () => Promise<boolean>): Browser {
+function browserWith(url: string, evaluate: () => Promise<boolean>): CdpBrowser {
   return {
     isConnected: () => true,
     contexts: () => [{ pages: () => [{ url: () => url, evaluate }] }],
-  } as unknown as Browser;
+  } as unknown as CdpBrowser;
 }
 
 test("native API readiness does not depend on a screenshot", async () => {

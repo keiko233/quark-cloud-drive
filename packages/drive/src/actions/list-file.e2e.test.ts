@@ -2,7 +2,7 @@ import assert, {
   deepStrictEqual as assertEquals,
 } from "node:assert/strict";
 import { test } from "bun:test";
-import { chromium } from "playwright";
+import { connectOverCdp } from "../browser/cdp-client.ts";
 
 const enabled = process.env.QUARK_E2E === "1";
 const apiUrl = process.env.QUARK_API_URL ?? process.env.CLIENT_URL ??
@@ -56,7 +56,7 @@ async function getJson<T>(path: string): Promise<T> {
 test.skipIf(!enabled)(
   "business endpoints read Quark's API without touching the UI",
   async () => {
-    const browser = await chromium.connectOverCDP(cdpUrl, { noDefaults: true });
+    const browser = await connectOverCdp(cdpUrl);
     try {
       const page = browser.contexts().flatMap((context) => context.pages())
         .find((candidate) => candidate.url().includes("renderer/index.html"));
@@ -108,9 +108,8 @@ test.skipIf(!enabled)(
       const hashAfter = await page.evaluate(() => location.hash);
       assertEquals(hashAfter, hashBefore);
     } finally {
-      // For a connectOverCDP browser Playwright's close() disconnects the
-      // client connection; it does not terminate the externally owned Quark
-      // process.
+      // close() disconnects the client socket without terminating the
+      // externally owned Quark process.
       await browser.close();
     }
   },

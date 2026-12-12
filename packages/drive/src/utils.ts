@@ -1,4 +1,4 @@
-import type { BrowserContext, Page } from "playwright";
+import type { CdpBrowserContext, CdpPage } from "./browser/cdp-client.ts";
 
 function normalizeUccdUrl(url: string): string {
   return url
@@ -16,9 +16,9 @@ function matchPageUrl(pageUrl: string, targetUrl: string): boolean {
 }
 
 export function findPageByUrl(
-  context: BrowserContext,
+  context: CdpBrowserContext,
   targetUrl: string | readonly string[],
-): Page | undefined {
+): CdpPage | undefined {
   const targetUrls = Array.isArray(targetUrl) ? targetUrl : [targetUrl];
   return context.pages().find((page) =>
     targetUrls.some((targetUrl) => matchPageUrl(page.url(), targetUrl))

@@ -11,7 +11,7 @@
 #   - Pass `--build-arg ENABLE_HW_GPU=1` to include Xorg + Mesa/VAAPI drivers for
 #     optional `QUARK_DISPLAY=xorg` hardware DRI3 rendering.
 
-FROM oven/bun:1.4.3 AS bun
+FROM oven/bun:1.4.5 AS bun
 
 FROM debian:bookworm-slim AS spark-extractor
 

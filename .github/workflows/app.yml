@@ -38,7 +38,7 @@ jobs:
 
       - name: Restore Spark deb cache
         id: deb-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: app/.deb-cache
           key: spark-debs-${{ hashFiles('app/scripts/download-debs.sh') }}
@@ -55,7 +55,7 @@ jobs:
 
       - name: Save Spark deb cache
         if: success() && steps.deb-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: app/.deb-cache
           key: ${{ steps.deb-cache.outputs.cache-primary-key }}

@@ -38,14 +38,27 @@ jobs:
 
       - name: Restore Spark deb cache
         id: deb-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: app/.deb-cache
           key: spark-debs-${{ hashFiles('app/scripts/download-debs.sh') }}
+          restore-keys: |
+            spark-debs-
+
+      - name: Install aria2
+        run: command -v aria2c >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends aria2)
 
       - name: Download Spark debs
         run: ./scripts/download-debs.sh
         working-directory: app
+        timeout-minutes: 20
+
+      - name: Save Spark deb cache
+        if: success() && steps.deb-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: app/.deb-cache
+          key: ${{ steps.deb-cache.outputs.cache-primary-key }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4

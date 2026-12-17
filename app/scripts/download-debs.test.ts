@@ -12,6 +12,33 @@ import {
   parseContentLength,
 } from "./download-debs.ts";
 
+function arMember(name: string, data: Buffer): Buffer {
+  const header = Buffer.alloc(60, 0x20);
+  header.write(`${name}/`, 0, "latin1");
+  header.write("0", 16, "latin1");
+  header.write("0", 28, "latin1");
+  header.write("0", 34, "latin1");
+  header.write("100644", 40, "latin1");
+  header.write(String(data.length), 48, "latin1");
+  header.write("`\n", 58, "latin1");
+  const padding = data.length % 2 === 0 ? Buffer.alloc(0) : Buffer.from("\n");
+  return Buffer.concat([header, data, padding]);
+}
+
+function buildAr(
+  ...members: Array<{ name: string; data: Buffer | string }>
+): Buffer {
+  return Buffer.concat([
+    Buffer.from("!<arch>\n", "latin1"),
+    ...members.map(({ name, data }) =>
+      arMember(
+        name,
+        typeof data === "string" ? Buffer.from(data, "latin1") : data,
+      )
+    ),
+  ]);
+}
+
 test("parseContentLength accepts only positive integers", () => {
   expect(parseContentLength("123")).toBe(123);
   expect(parseContentLength(" 42 ")).toBe(42);
@@ -40,23 +67,31 @@ test("cacheIsComplete checks the exact size and rejects empty files", async () =
   }
 });
 
-test("debIsValid requires a debian-binary ar member", async () => {
+test("debIsValid requires a debian-binary ar member", () => {
   const dir = mkdtempSync(join(tmpdir(), "quark-deb-valid-"));
   try {
-    const member = join(dir, "debian-binary");
     const valid = join(dir, "valid.deb");
     const invalid = join(dir, "invalid.deb");
-    writeFileSync(member, "2.0\n");
-    writeFileSync(invalid, "not an ar archive");
+    const noBinary = join(dir, "no-binary.deb");
+    const truncated = join(dir, "truncated.deb");
 
-    const created = Bun.spawnSync(["ar", "rc", valid, "debian-binary"], {
-      cwd: dir,
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    expect(created.exitCode).toBe(0);
-    expect(await debIsValid(valid)).toBe(true);
-    expect(await debIsValid(invalid)).toBe(false);
+    const validBytes = buildAr(
+      { name: "control.tar.gz", data: "odd" },
+      { name: "debian-binary", data: "2.0\n" },
+    );
+    writeFileSync(valid, validBytes);
+    writeFileSync(invalid, "not an ar archive");
+    writeFileSync(
+      noBinary,
+      buildAr({ name: "data.tar.xz", data: Buffer.alloc(16) }),
+    );
+    writeFileSync(truncated, validBytes.subarray(0, 40));
+
+    expect(debIsValid(valid)).toBe(true);
+    expect(debIsValid(invalid)).toBe(false);
+    expect(debIsValid(noBinary)).toBe(false);
+    expect(debIsValid(truncated)).toBe(false);
+    expect(debIsValid(join(dir, "missing.deb"))).toBe(false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

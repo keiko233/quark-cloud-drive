@@ -1,7 +1,10 @@
 #!/usr/bin/env bun
 import { $ } from "dax";
 import {
+  closeSync,
   mkdirSync,
+  openSync,
+  readSync,
   renameSync,
   rmSync,
   statSync,
@@ -49,12 +52,88 @@ async function contentLength(url: string): Promise<number | undefined> {
   }
 }
 
+const AR_MAGIC = "!<arch>\n";
+const AR_HEADER_BYTES = 60;
+
 /** A .deb is an `ar` archive that always carries a `debian-binary` member. */
-export async function debIsValid(filePath: string): Promise<boolean> {
-  if (!$.commandExistsSync("ar")) return false;
-  const result = await $`ar t ${filePath}`.quiet().noThrow();
-  return result.code === 0 &&
-    result.stdout.split(/\r?\n/).includes("debian-binary");
+export function debIsValid(filePath: string): boolean {
+  let fd: number | undefined;
+  try {
+    const stat = statSync(filePath);
+    if (!stat.isFile() || stat.size < AR_MAGIC.length) return false;
+
+    fd = openSync(filePath, "r");
+    const magic = Buffer.alloc(AR_MAGIC.length);
+    if (readSync(fd, magic, 0, magic.length, 0) !== magic.length) return false;
+    if (magic.toString("latin1") !== AR_MAGIC) return false;
+
+    let offset = AR_MAGIC.length;
+    let fileNameTable: string | undefined;
+    while (offset + AR_HEADER_BYTES <= stat.size) {
+      const header = Buffer.alloc(AR_HEADER_BYTES);
+      if (
+        readSync(fd, header, 0, AR_HEADER_BYTES, offset) !== AR_HEADER_BYTES
+      ) {
+        return false;
+      }
+      if (header[58] !== 0x60 || header[59] !== 0x0a) return false;
+
+      const sizeText = header.toString("latin1", 48, 58).trim();
+      if (!/^\d+$/.test(sizeText)) return false;
+      const memberSize = Number(sizeText);
+      if (!Number.isSafeInteger(memberSize)) return false;
+
+      const dataOffset = offset + AR_HEADER_BYTES;
+      if (dataOffset + memberSize > stat.size) return false;
+
+      const rawName = header.toString("latin1", 0, 16).trim();
+      let memberName: string;
+      if (rawName.startsWith("#1/")) {
+        const nameLength = Number(rawName.slice(3));
+        if (
+          !Number.isInteger(nameLength) ||
+          nameLength < 0 ||
+          nameLength > memberSize
+        ) {
+          return false;
+        }
+        const name = Buffer.alloc(nameLength);
+        if (readSync(fd, name, 0, nameLength, dataOffset) !== nameLength) {
+          return false;
+        }
+        memberName = name.toString("latin1").replace(/\0+$/, "");
+      } else if (rawName === "//") {
+        const table = Buffer.alloc(memberSize);
+        if (readSync(fd, table, 0, memberSize, dataOffset) !== memberSize) {
+          return false;
+        }
+        fileNameTable = table.toString("latin1");
+        memberName = rawName;
+      } else if (rawName.startsWith("/") && /^\d+$/.test(rawName.slice(1))) {
+        const nameOffset = Number(rawName.slice(1));
+        if (
+          fileNameTable === undefined || nameOffset >= fileNameTable.length
+        ) {
+          return false;
+        }
+        const end = fileNameTable.indexOf("/\n", nameOffset);
+        memberName = fileNameTable.slice(
+          nameOffset,
+          end === -1 ? fileNameTable.length : end,
+        );
+      } else {
+        memberName = rawName.endsWith("/") ? rawName.slice(0, -1) : rawName;
+      }
+
+      if (memberName === "debian-binary") return true;
+      offset = dataOffset + memberSize + (memberSize % 2);
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
 }
 
 export async function cacheIsComplete(
@@ -71,7 +150,7 @@ export async function cacheIsComplete(
   }
 
   if (expectedSize !== undefined) return size === expectedSize;
-  return await debIsValid(filePath);
+  return debIsValid(filePath);
 }
 
 async function downloadWithAria(url: string, dest: string): Promise<void> {
@@ -121,7 +200,7 @@ export async function downloadDeb(url: string, dest: string): Promise<void> {
       `Size mismatch for ${name}: expected ${expectedSize}, got ${size}`,
     );
   }
-  if (!(await debIsValid(dest))) {
+  if (!debIsValid(dest)) {
     throw new Error(`Downloaded ${name} is not a valid .deb archive`);
   }
   console.log(`Saved ${name} (${size} bytes)`);

@@ -1,5 +1,27 @@
 {
   "name": "quark-cloud-drive",
+  "description": "Self-hosted Quark Cloud Drive (夸克网盘) in Docker with a REST/OpenAPI API and MCP server for automation and AI assistants.",
+  "keywords": [
+    "quark",
+    "quark-cloud-drive",
+    "quarkpan",
+    "夸克网盘",
+    "cloud-drive",
+    "docker",
+    "self-hosted",
+    "rest-api",
+    "openapi",
+    "mcp",
+    "model-context-protocol"
+  ],
+  "homepage": "https://github.com/keiko233/quark-cloud-drive#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/keiko233/quark-cloud-drive.git"
+  },
+  "bugs": {
+    "url": "https://github.com/keiko233/quark-cloud-drive/issues"
+  },
   "private": true,
   "type": "module",
   "workspaces": [

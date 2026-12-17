@@ -1,147 +1,295 @@
-# quark-cloud-drive
+# Quark Cloud Drive (夸克网盘) in Docker — REST API & MCP Server
 
-Run Quark Cloud Drive unattended in a container and operate it through REST or
-MCP. The container uses a headless virtual display (`Xvfb` without software GLX)
-on a slim 64-bit `debian:bookworm-slim` base by default and needs no host GPU or
-desktop. Wine/Electron runs only while active: it owns the Quark login session
-and the native downloader, and sleeps automatically when idle.
+**English** | [简体中文](README.zh-CN.md)
 
-## Architecture
+[![Build](https://github.com/keiko233/quark-cloud-drive/actions/workflows/app.yml/badge.svg?branch=main)](https://github.com/keiko233/quark-cloud-drive/actions/workflows/app.yml)
+[![Docker image](https://img.shields.io/badge/ghcr.io-keiko233%2Fquark--cloud--drive-2496ED?logo=docker&logoColor=white)](https://github.com/keiko233/quark-cloud-drive/pkgs/container/quark-cloud-drive)
+[![Platform](https://img.shields.io/badge/platform-linux%2Famd64-555)](#requirements)
+[![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP-8A2BE2)](https://modelcontextprotocol.io)
 
-The separation follows [NapCat's core/adapter design](https://github.com/NapNeko/NapCatQQ/blob/main/packages/napcat-adapter/index.ts):
-one set of drive capabilities serves both external protocols.
+**Quark Cloud Drive in a box.** This project runs the Quark desktop
+client inside a Docker container and exposes it through a clean **REST/OpenAPI
+API** and an **MCP server**. Browse your drive, download files and folders to
+your server, manage cloud tasks, and save share links — from a script, an API
+client, or an AI assistant.
 
-```mermaid
-flowchart LR
-    REST["REST / OpenAPI"] --> Service["Shared handlers + session policy"]
-    MCP["MCP"] --> Service
-    Service --> Drive["Drive actions"]
-    Drive --> API["Quark JSON API"]
-    Drive --> Native["Quark native downloader"]
-    Service --> Session["Lightweight native CDP session"]
-    Session --> Quark["Wine / Electron on Xvfb"]
-    API -. authenticated renderer transport .- Quark
-    Native -. native store calls .- Quark
-    Manager["Local process manager"] --> Quark
-    Service --> Manager
-```
+No desktop, no GPU, and no browser window required. The Quark client sleeps
+when idle and wakes automatically when you send a request.
 
-- [Drive API](packages/drive/src/api) builds and parses Quark's API calls against
-  a transport interface. The [renderer adapter](packages/drive/src/browser/renderer-http.ts)
-  uses Quark's existing network stack and cookies over a lightweight Bun
-  `WebSocket` [CDP client](packages/drive/src/browser/cdp-client.ts) without
-  loading Playwright or enabling heavy DevTools inspector domains. Native
-  transfers call the download store directly. Neither path clicks through the UI.
-- [Service](packages/service/src) owns sign-in, session attachment, the idle
-  policy, on-demand `x11vnc` lifecycle, and the REST and MCP adapters. Both
-  adapters call the same handlers.
-- [Manager](packages/manager/src) runs in the same Bun process (`bun --smol`). It
-  serializes Wine lifecycle and window operations. The diagnostic CDP proxy
-  supports DevTools; normal service requests attach to Quark's internal CDP port.
+## Features
 
-## Run
+- **One-command Docker deployment** — runs on any x86_64 Linux host, NAS, VM, or home server.
+- **QR sign-in** — scan once with the Quark mobile app; you never give this project your account credentials.
+- **REST + OpenAPI** — every operation is a simple JSON endpoint with interactive documentation.
+- **MCP server** — connect Claude Code, Cursor, or any MCP-compatible client to `http://<host>:3000/mcp`.
+- **Local downloads** — download any file or folder to `./downloads` on the host, with pause, resume, and cancel.
+- **Cloud task control** — list, resume, or delete Quark offline downloads, cloud saves, and other tasks.
+- **Share saves** — save `pan.quark.cn` share links into your drive, with optional passcode and destination folder.
+- **Low idle footprint** — about 60–80 MiB of memory while idle; REST and MCP stay online and wake the client on demand.
+- **Persistent session** — the login session, settings, and task history survive container restarts.
+
+## Quick start
+
+### Requirements
+
+- Docker Engine 24+ with Docker Compose v2 (`docker compose version`)
+- An **x86_64 / amd64** host — the image targets `linux/amd64`. ARM hosts can run it through emulation, but performance is not guaranteed
+- Linux x86_64 is recommended. Docker Desktop on Windows or macOS works through its Linux VM; Apple Silicon uses amd64 emulation
+- At least 1 GB RAM and 2 GB free disk space
+- A Quark account and the Quark mobile app for QR sign-in
+
+### 1. Start the container
 
 ```bash
-cp .env.example .env          # optional
-docker compose up --build
+git clone https://github.com/keiko233/quark-cloud-drive.git
+cd quark-cloud-drive
+
+docker compose pull
+docker compose up -d
 ```
 
-- OpenAPI: `http://localhost:3000/` and `/spec.json`
-- MCP (Streamable HTTP): `http://localhost:3000/mcp`
-- Sign-in: `GET /login/qrcode` returns a PNG. Scan it with Quark, then check
-  `GET /login/status`. `/vnc` is available if you need the full login window
-  (`x11vnc` spawns lazily when `/vnc` connects and exits 60s after disconnect).
-- Diagnostics: `/healthz`, `/status`, `/events`, `/history`, and `/devtools`.
-  The default Compose file publishes one HTTP port. The development overlay
-  also exposes CDP on the host's loopback interface.
+No Git? Download the repository as a ZIP from the green **Code** button on
+GitHub, extract it, and run the same commands inside the folder.
 
-The default Spark runtime uses `./wine-data-spark` for the Quark profile,
-`./downloads` for files, and the `app-data` volume for runtime settings and
-operation history. The launcher pins Quark's download directory to
-`C:\users\wineuser\Downloads` and disables background widgets, clipboard
-polling, notifications, and shell integrations.
+Prefer building the image yourself? See
+[docs/architecture.md](docs/architecture.md#development-and-checks) for the
+extra build prerequisites.
 
-### Resource footprint and GPU opt-in
+Check that it is running:
 
-- **Idle sleep**: By default, Quark minimizes after 2 minutes of inactivity
-  (`CLIENT_IDLE_MINIMIZE_AFTER_MS=120000`) and stops Wine/Electron after 5
-  minutes (`CLIENT_IDLE_STOP_AFTER_MS=300000`), dropping idle container memory
-  to ~60–80 MiB (`Xvfb` + `bun --smol`) while keeping REST/MCP online and
-  auto-waking on the next drive request. Explicit `CLIENT_IDLE_*` environment
-  variables reconcile onto persisted SQLite config on container startup, and
-  `GET/PATCH /config` adjusts them live.
-- **Active memory**: Compose defaults to `DOCKER_MEMORY=768m`,
-  `DOCKER_SHM_SIZE=256m`, and `BUN_JSC_FORCE_RAM_SIZE=268435456`.
-- **Hardware GPU acceleration (optional)**: The default image omits Xorg, Mesa
-  DRI, and VAAPI drivers to keep the image compact. To build with hardware
-  rendering support, set `ENABLE_HW_GPU=1` at build time, set
-  `QUARK_DISPLAY=xorg`, and mount `/dev/dri` via a Compose override.
+```bash
+curl http://localhost:3000/healthz
+# {"ok":true}
+```
 
-Idle shutdown leaves the API running. An explicit `POST /manager/stop` keeps
-Quark stopped until `/manager/start` or `/manager/restart`. Active local
-downloads and cloud tasks prevent idle sleep. `QUARK_AUTOSTART=false` disables
-startup at boot while allowing drive requests to wake the client on demand.
+### 2. Sign in with the Quark app
 
-## API v2
+1. Open <http://localhost:3000/login/qrcode> in a browser.
+2. Scan the QR code with the Quark mobile app and confirm the login.
+3. Open <http://localhost:3000/login/status>. `{"loggedIn":true}` means you are ready.
 
-IDs from Quark are used throughout. The root folder is `fid=0`. HTTP requests
-and MCP tools use the same field names; MCP takes flat arguments and returns
-structured results.
+If the QR page is not convenient, open <http://localhost:3000/vnc> to use the
+full Quark client window instead.
 
-| Operation | REST | MCP tool |
+You only need to do this once. The session is stored in `./wine-data-spark`, so
+keep that folder when updating or moving the container.
+
+### 3. Use it
+
+| What | Where |
+| --- | --- |
+| Interactive API docs | <http://localhost:3000/> |
+| OpenAPI spec | <http://localhost:3000/spec.json> |
+| MCP endpoint | <http://localhost:3000/mcp> |
+| noVNC login window | <http://localhost:3000/vnc> |
+
+> This is an API/MCP gateway, not a full web drive interface. Use the API docs,
+> your own scripts, or an MCP client to work with your drive.
+
+## Use with AI assistants (MCP)
+
+The MCP server uses **Streamable HTTP**. Point any MCP-compatible client at:
+
+```
+http://<server-ip>:3000/mcp
+```
+
+Example client configuration:
+
+```json
+{
+  "mcpServers": {
+    "quark-cloud-drive": {
+      "type": "http",
+      "url": "http://localhost:3000/mcp"
+    }
+  }
+}
+```
+
+With Claude Code:
+
+```bash
+claude mcp add --transport http quark-cloud-drive http://localhost:3000/mcp
+```
+
+Then ask your assistant things like:
+
+- “List the files in my Quark drive.”
+- “Download the folder `Movies` to the server.”
+- “Save this share link to my drive: `https://pan.quark.cn/s/...`”
+- “Which cloud tasks are still running?”
+
+### Available MCP tools
+
+| Tool | What it does |
+| --- | --- |
+| `login_qr_code` | Get a QR code image for sign-in |
+| `login_status` | Check whether the Quark session is signed in |
+| `get_account` | Show used and total drive capacity |
+| `list_files` | List a folder (`fid=0` is the root) |
+| `get_file` | Get information about one file or folder |
+| `start_download` | Download a file or folder to the server's Downloads directory |
+| `list_downloads` | Check local download progress and paths |
+| `control_downloads` | Pause, resume, or cancel local downloads |
+| `list_cloud_tasks` | List Quark cloud tasks with status counts |
+| `control_cloud_tasks` | Resume or delete cloud tasks |
+| `save_share` | Save a Quark share link into your drive |
+| `get_share_import` | Check whether a share save has completed |
+
+## Common tasks (REST)
+
+All examples assume the service is at `http://localhost:3000`. The root folder
+is `fid=0`.
+
+List files in the root folder:
+
+```bash
+curl "http://localhost:3000/files?fid=0"
+```
+
+Check account capacity:
+
+```bash
+curl http://localhost:3000/account
+```
+
+Download a file or folder:
+
+```bash
+curl -X POST http://localhost:3000/downloads \
+  -H "Content-Type: application/json" \
+  -d '{"fid":"<file-or-folder-fid>"}'
+```
+
+Check download progress:
+
+```bash
+curl "http://localhost:3000/downloads?taskId=<task-id>"
+```
+
+List running cloud tasks:
+
+```bash
+curl "http://localhost:3000/cloud-tasks?status=running"
+```
+
+Save a share link:
+
+```bash
+curl -X POST http://localhost:3000/share-imports \
+  -H "Content-Type: application/json" \
+  -d '{"url":"https://pan.quark.cn/s/...","passcode":"1234"}'
+```
+
+For the complete endpoint list, request/response fields, and the v1 migration
+guide, see [docs/api.md](docs/api.md).
+
+## Files and data
+
+| Location | Contents |
+| --- | --- |
+| `./downloads` | Files downloaded from Quark; this is the folder to mount or share on your host |
+| `./wine-data-spark` | Quark login session and client settings — keep this to stay signed in |
+| `app-data` Docker volume | API settings and task history (`kv.sqlite3`) |
+
+A local download is finished only when its status is `finish`. Downloading a
+folder queues the whole folder tree, including all subfolders.
+
+## Configuration
+
+The defaults work for most users. To customise them:
+
+```bash
+cp .env.example .env
+# edit .env, then apply the changes
+docker compose up -d
+```
+
+| Variable | Default | Description |
 | --- | --- | --- |
-| Sign-in status / QR | `GET /login/status` / `GET /login/qrcode` | `login_status` / `login_qr_code` |
-| Account capacity | `GET /account` | `get_account` |
-| List a folder / inspect a file | `GET /files?fid=0` / `GET /files/info?fid=…` | `list_files` / `get_file` |
-| Queue a local download | `POST /downloads` with `{fid}` | `start_download` |
-| Track a local download | `GET /downloads?taskId=…` | `list_downloads` |
-| Pause, resume, or cancel local downloads | `PATCH /downloads` with `{taskIds,operation}` | `control_downloads` |
-| List / control cloud tasks | `GET /cloud-tasks` / `PATCH /cloud-tasks` | `list_cloud_tasks` / `control_cloud_tasks` |
-| Submit a share save | `POST /share-imports` with `{url,passcode?,toFid?}` | `save_share` |
-| Check a share save | `GET /share-imports?taskId=…` | `get_share_import` |
+| `SERVER_PORT` | `3000` | Port for the API, MCP, OpenAPI docs, and noVNC |
+| `DOCKER_MEMORY` | `768m` | Container memory limit |
+| `DOCKER_CPUS` | `2.0` | Container CPU limit |
+| `DOCKER_SHM_SIZE` | `256m` | Shared memory size used by the Quark client |
+| `QUARK_AUTOSTART` | `true` | Start the Quark client with the container |
+| `CLIENT_IDLE_MINIMIZE_AFTER_MS` | `120000` | Minimise Quark after 2 minutes idle |
+| `CLIENT_IDLE_STOP_AFTER_MS` | `300000` | Stop Quark after 5 minutes idle |
+| `LOG_LEVEL` | `info` | Log verbosity (`debug`, `info`, `warn`, `error`) |
+| `ENABLE_HW_GPU` | `0` | Build-time only: enable optional hardware GPU support |
+| `QUARK_DISPLAY` | `xvfb` | Display backend; use `xorg` with `ENABLE_HW_GPU=1` for GPU acceleration |
 
-A **local download** returns a task ID when Quark queues the transfer. Wait for
-`status: "finish"` before using the file. Downloading a folder queues its entire
-subtree. Files are written to the server's Downloads directory and appear under
-the Compose bind mount.
+The full list is documented in [`.env.example`](.env.example). Hardware GPU
+support is optional and only useful on hosts with a compatible `/dev/dri`
+device; see [docs/architecture.md](docs/architecture.md#resource-footprint-and-gpu-opt-in).
 
-A **share save** returns `status: "submitted"` and a task ID. Check the task
-until it reports `completed` or a failure. While pending, pass
-`nextRetryIndex` as `retryIndex` on the next check; do not resubmit the share to
-check progress. `savedFids` contains only IDs reported by Quark. The destination
-defaults to Quark's `来自：分享` folder; send `toFid: "0"` for root.
+## Maintenance
 
-Migrating from v1:
-
-- Replace `POST /download-file` and MCP `download_file` with `POST /downloads`
-  and `start_download`. The URL-only GET and `download_urls` were removed.
-  Downloads use the configured server mount; `toDir` is no longer an argument.
-- Replace `/download-task` with `/downloads`, `/task-list` with
-  `/cloud-tasks`, and `/import-share-link` with `/share-imports`.
-- Replace `/list-file`, `/file-info`, `/user-info`, `/login-status`, and
-  `/login-qrcode` with their v2 paths above. `/status` includes queue status.
-- Process controls remain available over HTTP at `/manager/{status,start,stop,restart,minimize,restore,events}`.
-  MCP only exposes sign-in and drive tools. The separate HTTP manager transport
-  and the `QUARK_MANAGER_MODE` / `QUARK_MANAGER_URL` settings were removed.
-
-## Development and checks
+Update to the latest image:
 
 ```bash
-docker compose -f docker-compose.yaml -f compose.dev.yaml up --build
+docker compose pull
+docker compose up -d
+```
+
+View logs:
+
+```bash
+docker compose logs -f
+```
+
+Stop the service:
+
+```bash
+docker compose down
+```
+
+Back up your login session and history by copying `./wine-data-spark` and the
+`app-data` volume. To reset the login, stop the container, remove
+`./wine-data-spark`, and start it again — you will need to scan a new QR code.
+
+Change the web port by setting `SERVER_PORT=8080` in `.env`, then run
+`docker compose up -d` and open <http://localhost:8080>.
+
+## Troubleshooting
+
+- **The first request after a while is slow.** This is normal: Quark sleeps when
+  idle. The request wakes it automatically, which can take a few seconds.
+- **The QR code has expired.** Reload <http://localhost:3000/login/qrcode>.
+- **I was signed out after an update.** Make sure `./wine-data-spark` was not
+  deleted or moved.
+- **Port 3000 is already in use.** Change `SERVER_PORT` in `.env`.
+- **`exec format error` or very slow startup on a NAS.** The image is built for
+  `linux/amd64`; use an x86_64 host or enable amd64 emulation.
+- **Downloads do not appear.** A transfer only writes its final files when its
+  status becomes `finish`. Large folders can take a while.
+- **I need the login window.** Open <http://localhost:3000/vnc>.
+
+## Security
+
+- **This service has no built-in authentication.** Do not expose port 3000
+  directly to the public internet. Use a trusted LAN, a VPN such as Tailscale or
+  WireGuard, or a reverse proxy with authentication.
+- `./wine-data-spark` contains your Quark login session. Treat it like a
+  secret and do not share it.
+- One container runs one Quark account. For multiple accounts, run separate
+  containers with different `SERVER_PORT` values and data directories.
+- This is an unofficial community project, not affiliated with Quark or
+  Alibaba. Use it in accordance with Quark's terms of service.
+
+## Development
+
+Architecture, resource details, and development commands live in
+[docs/architecture.md](docs/architecture.md). The short version:
+
+```bash
 bun install --frozen-lockfile
 bun run check
 bun run test
 ```
 
-The dev container watches the Bun service and reattaches to an already-running
-Quark client after reload. Tests cover HTTP and MCP routing, share task
-confirmation, and the native download interface with a simulated client.
+## Documentation
 
-With a running, signed-in Quark client, run `bun run test:e2e` to check file
-queries and verify an actual download lands on disk. The download test queues a
-small account file and removes the downloaded test artifact.
-Set `QUARK_API_URL`, `QUARK_E2E_CDP_URL` (default
-`http://127.0.0.1:9223`), and `QUARK_DOWNLOADS_HOST_DIR` when using a different
-development port or mount. To test a real share save, also provide
-`QUARK_E2E_SHARE_URL` and `QUARK_E2E_SHARE_TO_FID` for a test folder. This check
-leaves the imported files in that folder for inspection.
+- [API reference](docs/api.md) — endpoints, workflows, and v1 migration
+- [Architecture and development](docs/architecture.md)
+- [简体中文 README](README.zh-CN.md)

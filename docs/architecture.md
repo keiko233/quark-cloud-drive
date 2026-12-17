@@ -71,10 +71,17 @@ startup at boot while allowing drive requests to wake the client on demand.
 
 ```bash
 ./app/scripts/download-debs.sh   # first build only: fetch the Spark packages
-docker compose -f docker-compose.yaml -f compose.dev.yaml up --build
+docker compose -f docker-compose.yaml -f compose.build.yaml up -d --build
 bun install --frozen-lockfile
 bun run check
 bun run test
+```
+
+Use `compose.dev.yaml` instead of `compose.build.yaml` for the development
+overlay:
+
+```bash
+docker compose -f docker-compose.yaml -f compose.dev.yaml up --build
 ```
 
 The dev container watches the Bun service and reattaches to an already-running

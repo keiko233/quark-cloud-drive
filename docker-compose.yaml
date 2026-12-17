@@ -2,12 +2,8 @@ name: quark-cloud-drive
 
 services:
   app:
-    build:
-      context: .
-      dockerfile: app/Dockerfile
-      target: production
-      args:
-        ENABLE_HW_GPU: "${ENABLE_HW_GPU:-0}"
+    # Prebuilt image for the one-file install. To build from source, add
+    # `-f compose.build.yaml`; development uses `-f compose.dev.yaml`.
     image: ghcr.io/keiko233/quark-cloud-drive:latest
     container_name: quark-cloud-drive
     hostname: quark-cloud-drive

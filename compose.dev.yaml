@@ -1,7 +1,11 @@
 services:
   app:
     build:
+      context: .
+      dockerfile: app/Dockerfile
       target: dev
+      args:
+        ENABLE_HW_GPU: "${ENABLE_HW_GPU:-0}"
     image: quark-cloud-drive:dev
     container_name: quark-cloud-drive-dev
     hostname: quark-cloud-drive-dev

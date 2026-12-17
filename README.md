@@ -40,16 +40,23 @@ when idle and wakes automatically when you send a request.
 
 ### 1. Start the container
 
-```bash
-git clone https://github.com/keiko233/quark-cloud-drive.git
-cd quark-cloud-drive
+Create a folder, download only the Compose file, and start the service:
 
-docker compose pull
+```bash
+mkdir quark-cloud-drive
+cd quark-cloud-drive
+curl -fL -O https://raw.githubusercontent.com/keiko233/quark-cloud-drive/main/docker-compose.yaml
 docker compose up -d
 ```
 
-No Git? Download the repository as a ZIP from the green **Code** button on
-GitHub, extract it, and run the same commands inside the folder.
+The Compose file pulls the prebuilt image from GHCR automatically; you do not
+need to clone the repository or download the source code.
+
+If your Compose version does not pull automatically, run `docker compose pull`
+before starting it.
+
+On Windows, open the link in a browser and save the file as
+`docker-compose.yaml`, then run `docker compose up -d` in that folder.
 
 Prefer building the image yourself? See
 [docs/architecture.md](docs/architecture.md#development-and-checks) for the

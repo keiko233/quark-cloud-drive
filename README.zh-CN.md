@@ -38,16 +38,21 @@
 
 ### 1. 启动容器
 
-```bash
-git clone https://github.com/keiko233/quark-cloud-drive.git
-cd quark-cloud-drive
+新建一个文件夹，只下载 Compose 文件并启动服务：
 
-docker compose pull
+```bash
+mkdir quark-cloud-drive
+cd quark-cloud-drive
+curl -fL -O https://raw.githubusercontent.com/keiko233/quark-cloud-drive/main/docker-compose.yaml
 docker compose up -d
 ```
 
-没有安装 Git？在 GitHub 页面点击绿色的 **Code** 按钮，选择 **Download ZIP**，
-解压后进入文件夹执行同样的命令即可。
+Compose 文件会自动拉取 GHCR 上的预构建镜像，不需要克隆仓库或下载源码。
+
+如果你的 Compose 版本不会自动拉取镜像，请先执行 `docker compose pull`。
+
+Windows 用户可以在浏览器打开上面的链接，将文件保存为 `docker-compose.yaml`，
+然后在该文件夹中运行 `docker compose up -d`。
 
 想从源码自行构建？请先查看
 [docs/architecture.md](docs/architecture.md#development-and-checks) 中的构建前提条件。

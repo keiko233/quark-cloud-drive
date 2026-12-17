@@ -1,0 +1,10 @@
+# Optional overlay for building the production image from a source checkout.
+# Usage: docker compose -f docker-compose.yaml -f compose.build.yaml up -d --build
+services:
+  app:
+    build:
+      context: .
+      dockerfile: app/Dockerfile
+      target: production
+      args:
+        ENABLE_HW_GPU: "${ENABLE_HW_GPU:-0}"

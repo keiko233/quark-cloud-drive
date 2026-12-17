@@ -11,9 +11,9 @@
 #   - Pass `--build-arg ENABLE_HW_GPU=1` to include Xorg + Mesa/VAAPI drivers for
 #     optional `QUARK_DISPLAY=xorg` hardware DRI3 rendering.
 
-FROM oven/bun:1.4.3 AS bun
+FROM docker.io/oven/bun:1.4.3 AS bun
 
-FROM debian:bookworm-slim AS spark-extractor
+FROM docker.io/library/debian:bookworm-slim AS spark-extractor
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
@@ -39,7 +39,7 @@ RUN --mount=type=bind,source=app/.deb-cache/deepin-wine8.deb,target=/tmp/deepin-
     /usr/local/bin/bun run /tmp/optimize-spark-bottle.ts /opt/spark-bottle /opt/deepin-wine8-stable && \
     rm -rf /tmp/deepin-deb /tmp/quark-spark /tmp/optimize-spark-bottle.ts
 
-FROM debian:bookworm-slim AS base
+FROM docker.io/library/debian:bookworm-slim AS base
 
 ARG ENABLE_HW_GPU=0
 
@@ -118,7 +118,7 @@ RUN printf '/opt/deepin-wine8-stable/lib\n/opt/deepin-wine8-stable/lib64\n' \
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 RUN ln -sfn /usr/local/bin/bun /usr/local/bin/bunx
 
-# Optional manual installer stage used only by `app/scripts/prepare-wineprefix.sh`.
+# Optional manual installer stage used only by `app/scripts/prepare-wineprefix.ts`.
 FROM base AS install-debug
 
 ENV WINEPREFIX=/opt/wineprefix
@@ -143,9 +143,10 @@ FROM base AS runtime
 
 COPY --from=spark-extractor --chown=wineuser:wineuser /opt/spark-bottle /opt/spark-bottle
 
-COPY ./app/scripts/run-quark.sh /usr/local/bin/run-quark.sh
-COPY ./app/scripts/launch-quark.sh /usr/local/bin/launch-quark.sh
-COPY ./app/scripts/configure-quark-settings.ts /usr/local/bin/configure-quark-settings.ts
+COPY ./app/scripts/run-quark.ts /opt/quark-app/app/scripts/run-quark.ts
+COPY ./app/scripts/launch-quark.ts /opt/quark-app/app/scripts/launch-quark.ts
+COPY ./app/scripts/configure-quark-settings.ts /opt/quark-app/app/scripts/configure-quark-settings.ts
+COPY ./app/scripts/lib/process.ts /opt/quark-app/app/scripts/lib/process.ts
 
 WORKDIR /opt/quark-app
 
@@ -165,17 +166,17 @@ COPY ./app/src /opt/quark-app/app/src
 COPY ./packages /opt/quark-app/packages
 
 RUN find /opt/quark-app/packages -name '*.test.ts' -delete && \
-    chmod +x /usr/local/bin/run-quark.sh /usr/local/bin/launch-quark.sh
+    chmod +x /opt/quark-app/app/scripts/run-quark.ts /opt/quark-app/app/scripts/launch-quark.ts
 
 USER root
 
 EXPOSE 3000 9223
 
-ENTRYPOINT ["/usr/local/bin/run-quark.sh"]
+ENTRYPOINT ["/usr/local/bin/bun", "run", "/opt/quark-app/app/scripts/run-quark.ts"]
 
 FROM runtime AS dev
-COPY ./app/scripts/dev-entrypoint.sh /usr/local/bin/dev-entrypoint.sh
-RUN chmod +x /usr/local/bin/dev-entrypoint.sh && \
+COPY ./app/scripts/dev-entrypoint.ts /opt/quark-app/app/scripts/dev-entrypoint.ts
+RUN chmod +x /opt/quark-app/app/scripts/dev-entrypoint.ts && \
     bun install --frozen-lockfile && \
     rm -rf /root/.bun/install/cache
 ENV QUARK_DEV=1

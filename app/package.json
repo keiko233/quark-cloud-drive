@@ -13,6 +13,7 @@
     "@quark/config": "workspace:*",
     "@quark/drive": "workspace:*",
     "@quark/manager": "workspace:*",
-    "@quark/service": "workspace:*"
+    "@quark/service": "workspace:*",
+    "dax": "^0.50.2"
   }
 }

@@ -70,12 +70,21 @@ startup at boot while allowing drive requests to wake the client on demand.
 ## Development and checks
 
 ```bash
-./app/scripts/download-debs.sh   # first build only: fetch the Spark packages
+bun run download-debs             # first build only: fetch the Spark packages
 docker compose -f docker-compose.yaml -f compose.build.yaml up -d --build
 bun install --frozen-lockfile
 bun run check
 bun run test
 ```
+
+The local scripts under `app/scripts/` are written in TypeScript with
+[dax](https://github.com/dsherret/dax), so they run through Bun and share the
+same cross-platform command helpers instead of Bash.
+
+Podman is supported for local builds: `prepare-wineprefix.ts` uses `podman`
+when it is installed, otherwise `sudo docker`. Set
+`CONTAINER_ENGINE="sudo podman"` for rootful Podman, or use
+`podman compose`/`podman-compose` in place of `docker compose`.
 
 Use `compose.dev.yaml` instead of `compose.build.yaml` for the development
 overlay:

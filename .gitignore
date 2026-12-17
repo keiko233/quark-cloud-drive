@@ -7,11 +7,11 @@ downloads
 # Secrets / local overrides
 .env
 
-# Wine prefix archive built by prepare-wineprefix.sh
+# Wine prefix archive built by prepare-wineprefix.ts
 wineprefix.tar.zst
 .prepared
 
-# Spark deb deps downloaded by scripts/download-debs.sh
+# Spark deb deps downloaded by scripts/download-debs.ts
 .deb-cache
 
 # Python / build cache

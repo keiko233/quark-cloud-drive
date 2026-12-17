@@ -33,6 +33,8 @@
     "dev": "bun --watch app/src/main.ts",
     "test": "QUARK_KV_PATH=/tmp/quark-drive-kv.test.sqlite3 bun test",
     "test:e2e": "QUARK_E2E=1 bun test packages/drive/src/actions/*.e2e.test.ts",
+    "download-debs": "bun run app/scripts/download-debs.ts",
+    "prepare-wineprefix": "bun run app/scripts/prepare-wineprefix.ts",
     "check": "tsc --noEmit"
   },
   "devDependencies": {

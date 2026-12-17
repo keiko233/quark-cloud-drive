@@ -69,18 +69,18 @@ export const WINESERVER_BIN = env["WINESERVER_BIN"] ??
 /**
  * Launch script resolution: an explicit LAUNCH_SCRIPT wins; otherwise the
  * first existing candidate is used so bare dev runs find the repo's
- * `app/scripts/launch-quark.sh` (the image installs it at
- * /usr/local/bin/launch-quark.sh).
+ * `app/scripts/launch-quark.ts` (the image installs the scripts under
+ * /opt/quark-app/app/scripts).
  */
 function resolveLaunchScript(): string {
   const override = env["LAUNCH_SCRIPT"];
   if (override) return override;
   for (
     const candidate of [
-      "/usr/local/bin/launch-quark.sh",
-      "./scripts/launch-quark.sh",
-      "app/scripts/launch-quark.sh",
-      "/opt/quark-app/app/scripts/launch-quark.sh",
+      "/opt/quark-app/app/scripts/launch-quark.ts",
+      "./app/scripts/launch-quark.ts",
+      "app/scripts/launch-quark.ts",
+      "./scripts/launch-quark.ts",
     ]
   ) {
     try {
@@ -89,7 +89,7 @@ function resolveLaunchScript(): string {
       // not present — try the next candidate
     }
   }
-  return "/usr/local/bin/launch-quark.sh";
+  return "/opt/quark-app/app/scripts/launch-quark.ts";
 }
 
 export const LAUNCH_SCRIPT = resolveLaunchScript();

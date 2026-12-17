@@ -32,7 +32,7 @@ when idle and wakes automatically when you send a request.
 
 ### Requirements
 
-- Docker Engine 24+ with Docker Compose v2 (`docker compose version`)
+- Docker Engine 24+ with Docker Compose v2 (`docker compose version`), or Podman 4+ with a Compose provider
 - An **x86_64 / amd64** host — the image targets `linux/amd64`. ARM hosts can run it through emulation, but performance is not guaranteed
 - Linux x86_64 is recommended. Docker Desktop on Windows or macOS works through its Linux VM; Apple Silicon uses amd64 emulation
 - At least 1 GB RAM and 2 GB free disk space
@@ -51,6 +51,10 @@ docker compose up -d
 
 The Compose file pulls the prebuilt image from GHCR automatically; you do not
 need to clone the repository or download the source code.
+
+Podman users can run the same Compose file with `podman compose` (or
+`podman-compose`); the image is OCI-compatible. For source builds, see
+[docs/architecture.md](docs/architecture.md#development-and-checks).
 
 If your Compose version does not pull automatically, run `docker compose pull`
 before starting it.

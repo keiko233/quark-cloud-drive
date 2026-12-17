@@ -30,7 +30,7 @@
 
 ### 系统要求
 
-- Docker Engine 24+ 和 Docker Compose v2（可用 `docker compose version` 检查）
+- Docker Engine 24+ 和 Docker Compose v2（可用 `docker compose version` 检查），或 Podman 4+ 加 Compose provider
 - **x86_64 / amd64** 主机 — 镜像面向 `linux/amd64`。ARM 主机可以通过模拟运行，但不保证性能
 - 推荐使用 Linux x86_64。Windows / macOS 可通过 Docker Desktop 的 Linux 虚拟机运行；Apple Silicon 会使用 amd64 模拟
 - 至少 1 GB 内存和 2 GB 可用磁盘空间
@@ -48,6 +48,10 @@ docker compose up -d
 ```
 
 Compose 文件会自动拉取 GHCR 上的预构建镜像，不需要克隆仓库或下载源码。
+
+Podman 用户可以使用同一个 Compose 文件，通过 `podman compose`（或
+`podman-compose`）启动；镜像本身兼容 OCI。从源码构建见
+[docs/architecture.md](docs/architecture.md#development-and-checks)。
 
 如果你的 Compose 版本不会自动拉取镜像，请先执行 `docker compose pull`。
 

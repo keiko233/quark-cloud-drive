@@ -1,0 +1,496 @@
+#!/usr/bin/env bun
+import { $ } from "dax";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, join, resolve } from "node:path";
+import {
+  execReplace,
+  holdOpen,
+  isRoot,
+  shellQuote,
+  spawnBackground,
+} from "./lib/process.ts";
+
+const REPO_ROOT = resolve(import.meta.dir, "../..");
+const DISPLAY_SOCKET = "/tmp/.X11-unix/X0";
+const XORG_CONFIG = "/tmp/xorg-quark.conf";
+const RUNTIME_DIR = "/tmp/runtime-wineuser";
+
+export function deriveGpuBusId(pciAddress: string): string | null {
+  const match = /^(?:[0-9a-fA-F]{4}:)?([0-9a-fA-F]{2}):([0-9a-fA-F]{2})\.([0-7])$/
+    .exec(pciAddress.trim());
+  if (!match) return null;
+  return `PCI:${Number.parseInt(match[1], 16)}:${
+    Number.parseInt(match[2], 16)
+  }:${match[3]}`;
+}
+
+export function buildXorgConfig(busId: string): string {
+  return `Section "ServerFlags"
+    Option "AutoAddDevices"  "false"
+    Option "AutoEnableDevices" "false"
+    Option "AllowEmptyInput" "true"
+    Option "DontVTSwitch"    "true"
+    Option "AutoAddGPU"      "false"
+    Option "AutoBindGPU"     "false"
+EndSection
+
+Section "Device"
+    Identifier "GPU"
+    Driver     "modesetting"
+    BusID      "${busId}"
+    Option     "DRI" "3"
+EndSection
+
+Section "Monitor"
+    Identifier "Monitor0"
+    HorizSync   28-80
+    VertRefresh 48-75
+EndSection
+
+Section "Screen"
+    Identifier "Screen0"
+    Device     "GPU"
+    Monitor    "Monitor0"
+    DefaultDepth 24
+    SubSection "Display"
+        Depth  24
+        Modes  "1280x720"
+    EndSubSection
+EndSection
+`;
+}
+
+export function buildGpuFlags(useHwXorg: boolean, hasDri: boolean): string {
+  if (useHwXorg && hasDri) {
+    return `--ignore-gpu-blocklist
+    --use-angle=d3d11`;
+  }
+  return `--disable-gpu
+    --disable-gpu-compositing
+    --disable-webgl
+    --disable-3d-apis`;
+}
+
+export function buildQuarkExtraArgs(
+  gpuFlags: string,
+  rendererLimit: string,
+): string {
+  return `
+    ${gpuFlags}
+    --disable-dev-shm-usage
+    --disable-background-networking
+    --disable-component-update
+    --disable-default-apps
+    --disable-extensions
+    --disable-component-extensions-with-background-pages
+    --disable-sync
+    --metrics-recording-only
+    --no-first-run
+    --no-pings
+    --mute-audio
+    --renderer-process-limit=${rendererLimit}
+    --disk-cache-size=16777216
+    --media-cache-size=1
+    --disable-features=SpareRendererForSitePerProcess,Translate,MediaRouter,OptimizationHints,CalculateNativeWinOcclusion,AudioServiceOutOfProcess
+`;
+}
+
+export function findQuarkExecutable(root: string): string | null {
+  const stack = [root];
+  while (stack.length > 0) {
+    const dir = stack.pop()!;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const fullPath = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(fullPath);
+        continue;
+      }
+      const lower = entry.name.toLowerCase();
+      if (
+        (lower === "quark_cloud_drive.exe" ||
+          lower === "quarkclouddrive.exe") &&
+        !fullPath.toLowerCase().includes("proxy")
+      ) {
+        return fullPath;
+      }
+    }
+  }
+  return null;
+}
+
+async function waitForSocket(timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      if (statSync(DISPLAY_SOCKET).isSocket()) return true;
+    } catch {
+      // not created yet
+    }
+    await $.sleep(200);
+  }
+  return false;
+}
+
+function detectVaapiDriver(): string | undefined {
+  if (process.env.LIBVA_DRIVER_NAME) return process.env.LIBVA_DRIVER_NAME;
+  if (existsSync("/usr/lib/x86_64-linux-gnu/dri/iHD_drv_video.so")) {
+    return "iHD";
+  }
+  if (existsSync("/usr/lib/x86_64-linux-gnu/dri/i965_drv_video.so")) {
+    return "i965";
+  }
+  return undefined;
+}
+
+function findGpu(): { pci: string; vendor: string; busId: string } | null {
+  let entries: string[];
+  try {
+    entries = readdirSync("/sys/class/drm");
+  } catch {
+    return null;
+  }
+  for (const entry of entries.filter((name) => /^card[0-9]+$/.test(name))) {
+    const card = join("/sys/class/drm", entry);
+    let vendor: string;
+    try {
+      vendor = readFileSync(join(card, "device/vendor"), "utf8").trim();
+    } catch {
+      continue;
+    }
+    if (vendor === "0x1234") continue; // QEMU/Bochs virtual VGA
+
+    let pci: string;
+    try {
+      pci = basename(realpathSync(join(card, "device")));
+    } catch {
+      continue;
+    }
+    const busId = deriveGpuBusId(pci);
+    if (busId) return { pci, vendor, busId };
+  }
+  return null;
+}
+
+async function main(): Promise<void> {
+  process.env.MESA_GL_VERSION_OVERRIDE = "4.5";
+  process.env.WINEFSYNC = "1";
+  process.env.WINESYNC = "1";
+  process.env.WINEDLLOVERRIDES = process.env.WINEDLLOVERRIDES ||
+    "winemenubuilder.exe=d;mscoree,mshtml=";
+  process.env.DISPLAY = process.env.DISPLAY || ":0";
+  process.env.WINEPREFIX = process.env.WINEPREFIX || "/opt/spark-bottle";
+  process.env.WINE_BIN = process.env.WINE_BIN ||
+    "/opt/deepin-wine8-stable/bin/wine";
+  process.env.WINESERVER_BIN = process.env.WINESERVER_BIN ||
+    "/opt/deepin-wine8-stable/bin/wineserver";
+  process.env.QUARK_RUNTIME = process.env.QUARK_RUNTIME || "spark";
+
+  console.log("=== quark-docker startup ===");
+  console.log(`  QUARK_RUNTIME : ${process.env.QUARK_RUNTIME}`);
+  console.log(`  WINEPREFIX    : ${process.env.WINEPREFIX}`);
+  console.log(`  WINE_BIN      : ${process.env.WINE_BIN}`);
+  console.log(`  DISPLAY       : ${process.env.DISPLAY}`);
+  console.log(`  Running as UID: ${process.getuid?.() ?? "unknown"}`);
+
+  rmSync("/tmp/.X0-lock", { force: true });
+  rmSync(DISPLAY_SOCKET, { force: true });
+  mkdirSync("/tmp/.X11-unix", { recursive: true });
+  mkdirSync(RUNTIME_DIR, { recursive: true });
+  chmodSync("/tmp/.X11-unix", 0o1777);
+  chmodSync(RUNTIME_DIR, 0o700);
+  writeFileSync(
+    join(RUNTIME_DIR, "asoundrc"),
+    `pcm.!default {
+    type null
+}
+`,
+  );
+  if (isRoot()) {
+    await $`chown wineuser:wineuser ${RUNTIME_DIR}`;
+    await $`chown wineuser:wineuser ${join(RUNTIME_DIR, "asoundrc")}`;
+  }
+
+  // Auto-detect VAAPI driver for Intel GPU hardware video acceleration.
+  console.log("--- DRI devices ---");
+  try {
+    console.log(`  ${readdirSync("/dev/dri").join(" ")}`);
+  } catch {
+    console.log("  (none)");
+  }
+  if (isRoot() && existsSync("/dev/dri")) {
+    for (const entry of readdirSync("/dev/dri")) {
+      if (/^(card[0-9]+|renderD[0-9]+)$/.test(entry)) {
+        try {
+          chmodSync(join("/dev/dri", entry), 0o666);
+        } catch {
+          // best effort, same as chmod ... 2>/dev/null || true
+        }
+      }
+    }
+  }
+
+  const vaapiDriver = detectVaapiDriver();
+  if (vaapiDriver) {
+    process.env.LIBVA_DRIVER_NAME = vaapiDriver;
+    console.log(`VAAPI driver  : ${vaapiDriver}`);
+  } else {
+    delete process.env.LIBVA_DRIVER_NAME;
+    console.log("VAAPI driver  : (not detected)");
+  }
+
+  const gpu = findGpu();
+  if (gpu) {
+    console.log(
+      `  Selected GPU  : ${gpu.pci} (vendor ${gpu.vendor}) -> BusID ${gpu.busId}`,
+    );
+  }
+
+  let useHwXorg = false;
+  if (
+    (process.env.QUARK_DISPLAY || "xvfb") === "xorg" &&
+    gpu &&
+    $.commandExistsSync("Xorg")
+  ) {
+    writeFileSync(XORG_CONFIG, buildXorgConfig(gpu.busId));
+    console.log(
+      `--- Starting Xorg (modesetting/DRI3, pinned to ${gpu.busId}) ---`,
+    );
+    const xorg = spawnBackground(
+      $`Xorg :0 -noreset -nolisten tcp -config ${XORG_CONFIG} -logfile /tmp/Xorg.0.log`,
+    );
+    if (await waitForSocket(8_000)) {
+      console.log("Xorg started with hardware DRI3.");
+      useHwXorg = true;
+      delete process.env.MESA_GL_VERSION_OVERRIDE;
+      process.env.MESA_LOADER_DRIVER_OVERRIDE =
+        process.env.MESA_LOADER_DRIVER_OVERRIDE ?? "iris";
+      console.log(
+        `  MESA_LOADER_DRIVER_OVERRIDE: ${process.env.MESA_LOADER_DRIVER_OVERRIDE}`,
+      );
+    } else {
+      console.log(
+        "Xorg failed to start (see /tmp/Xorg.0.log); falling back to Xvfb.",
+      );
+      xorg.kill();
+    }
+  }
+
+  if (!useHwXorg) {
+    console.log(
+      "--- Starting Xvfb (headless virtual display, GLX disabled to avoid Mesa/LLVM RSS) ---",
+    );
+    delete process.env.MESA_GL_VERSION_OVERRIDE;
+    delete process.env.MESA_LOADER_DRIVER_OVERRIDE;
+    spawnBackground(
+      $`Xvfb :0 -screen 0 ${
+        process.env.XVFB_SCREEN || "1024x768x16"
+      } -ac -noreset -nolisten tcp -extension GLX -dpi 96`,
+    );
+    await waitForSocket(4_000);
+  }
+
+  if ((process.env.VNC_ONDEMAND || "true") === "false") {
+    console.log(
+      "--- Starting persistent x11vnc on :5900 (VNC_ONDEMAND=false) ---",
+    );
+    spawnBackground(
+      $`x11vnc -display :0 -forever -shared -nopw -localhost -rfbport 5900 -cursor most -noxdamage -quiet`,
+    );
+  } else {
+    console.log("--- VNC mode: on-demand x11vnc via /vnc/ws ---");
+  }
+
+  console.log("--- Resolving Quark runtime ---");
+  const sparkExe =
+    "/opt/spark-bottle/drive_c/Program Files (x86)/quark-cloud-drive/QuarkCloudDrive.exe";
+  let exe: string;
+  let dataDir: string;
+  let downloadsDir: string;
+
+  if (process.env.QUARK_RUNTIME === "spark" && existsSync(sparkExe)) {
+    process.env.WINEPREFIX = "/opt/spark-bottle";
+    exe = sparkExe;
+    dataDir = join(
+      process.env.WINEPREFIX,
+      "drive_c/users/wineuser/Application Data/quark-cloud-drive",
+    );
+    downloadsDir = join(
+      process.env.WINEPREFIX,
+      "drive_c/users/wineuser/Downloads",
+    );
+    console.log("  Runtime       : spark bottle");
+  } else {
+    const preferred = join(
+      process.env.WINEPREFIX,
+      "drive_c/users/wineuser/AppData/Local/Programs/QuarkCloudDrive/quark_cloud_drive.exe",
+    );
+    exe = existsSync(preferred)
+      ? preferred
+      : findQuarkExecutable(join(process.env.WINEPREFIX, "drive_c")) ?? "";
+    dataDir = join(
+      process.env.WINEPREFIX,
+      "drive_c/users/wineuser/AppData/Local/QuarkCloudDrive",
+    );
+    downloadsDir = join(
+      process.env.WINEPREFIX,
+      "drive_c/users/wineuser/Downloads",
+    );
+    console.log("  Runtime       : standard wineprefix");
+  }
+
+  if (!exe || !existsSync(exe)) {
+    console.error("ERROR: Quark executable not found");
+    await holdOpen();
+  }
+  console.log(`  EXE           : ${exe}`);
+  console.log(`  DATA_DIR      : ${dataDir}`);
+  console.log(`  DOWNLOADS_DIR : ${downloadsDir}`);
+
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(downloadsDir, { recursive: true });
+  process.env.QUARK_DATA_DIR = dataDir;
+
+  if (isRoot()) {
+    await $`chown -R wineuser:wineuser ${dataDir}`;
+    await $`chmod -R u+rwX ${dataDir}`;
+    const dataWritable = await $`su -s /bin/bash wineuser -c ${
+      `test -w ${shellQuote(dataDir)}`
+    }`.quiet().noThrow();
+    if (dataWritable.code !== 0) {
+      console.error(
+        `ERROR: Quark data directory is not writable by wineuser: ${dataDir}`,
+      );
+      await $`ls -ld ${dataDir}`;
+      await holdOpen();
+    }
+
+    // Never recursively chown DOWNLOADS_DIR (can be tens of GB on slow disks).
+    await $`chown wineuser:wineuser ${downloadsDir}`;
+    await $`chmod u+rwX ${downloadsDir}`;
+    const downloadsWritable =
+      await $`su -s /bin/bash wineuser -c ${
+        `test -w ${shellQuote(downloadsDir)}`
+      }`.quiet().noThrow();
+    if (downloadsWritable.code !== 0) {
+      console.error(
+        `ERROR: Quark downloads directory is not writable by wineuser: ${downloadsDir}`,
+      );
+      await $`ls -ld ${downloadsDir}`;
+      await holdOpen();
+    }
+  }
+
+  console.log("--- Configuring Chromium / Electron memory flags ---");
+  const hasDri = existsSync("/dev/dri/renderD128") ||
+    existsSync("/dev/dri/card0");
+  if (useHwXorg && hasDri) {
+    console.log(
+      "Hardware Xorg + DRI detected; enabling hardware acceleration for Chromium.",
+    );
+  } else if (!useHwXorg) {
+    console.log("Xvfb is active; disabling Chromium GPU acceleration.");
+  } else {
+    console.log(
+      "No usable hardware Xorg/DRI found; disabling Chromium GPU acceleration.",
+    );
+  }
+
+  // Keep background timer/window throttling enabled so minimizing Quark
+  // genuinely suspends renderer timers. Cap active renderers at 2.
+  process.env.QUARK_EXTRA_ARGS = buildQuarkExtraArgs(
+    buildGpuFlags(useHwXorg, hasDri),
+    process.env.QUARK_RENDERER_LIMIT || "2",
+  );
+
+  console.log(
+    `--- Launching server (API on :${process.env.SERVER_PORT || "3000"}) ---`,
+  );
+  if (!$.commandExistsSync("bun")) {
+    console.error("ERROR: bun is required for the server");
+    await holdOpen();
+  }
+
+  process.env.EXE = exe;
+  process.env.START_LNK = "";
+  process.env.WINEDEBUG = process.env.WINEDEBUG || "-all";
+
+  const wow64 = join(
+    process.env.WINEPREFIX,
+    "drive_c/windows/system32/wow64.dll",
+  );
+  if (!existsSync(wow64)) {
+    console.log("--- Initializing wineprefix (wineboot --init) ---");
+    const quote = shellQuote;
+    const wineboot = [
+      `WINEPREFIX=${quote(process.env.WINEPREFIX)}`,
+      `DISPLAY=${quote(process.env.DISPLAY)}`,
+      "XDG_RUNTIME_DIR=/tmp/runtime-wineuser",
+      "WINEDEBUG=-all",
+      `WINEDLLOVERRIDES=${quote(process.env.WINEDLLOVERRIDES)}`,
+      `WINEFSYNC=${quote(process.env.WINEFSYNC)}`,
+      `WINESYNC=${quote(process.env.WINESYNC)}`,
+      `${quote(process.env.WINE_BIN)} wineboot --init`,
+    ].join(" ") + " >/tmp/wineboot-init.log 2>&1";
+    const result = await $`su -s /bin/bash wineuser -c ${wineboot}`
+      .timeout(120_000)
+      .noThrow();
+    if (result.code === 124) {
+      console.log(
+        "  WARNING: wineboot --init still running after 120s; continuing anyway.",
+      );
+    } else if (existsSync(wow64)) {
+      console.log(
+        "  wineprefix initialized (wineboot finished, wow64 builtins present).",
+      );
+    } else {
+      console.log(
+        "  WARNING: wineboot finished but wow64.dll missing; Quark may fail to launch.",
+      );
+      await $`tail -n 5 /tmp/wineboot-init.log`.noThrow();
+    }
+    await $`su -s /bin/bash wineuser -c ${
+      `WINEPREFIX=${quote(process.env.WINEPREFIX)} ${
+        quote(process.env.WINESERVER_BIN)
+      } -k`
+    }`.quiet().noThrow();
+    await $.sleep(1_000);
+  }
+
+  process.chdir(REPO_ROOT);
+  if (process.env.QUARK_DEV === "1") {
+    console.log("--- Development mode: Bun watch + stable Wine client ---");
+    execReplace(process.execPath, [
+      "run",
+      join(import.meta.dir, "dev-entrypoint.ts"),
+    ]);
+  }
+
+  process.env.BUN_JSC_forceRAMSize = process.env.BUN_JSC_FORCE_RAM_SIZE ||
+    "268435456";
+  execReplace(process.execPath, [
+    "--smol",
+    "run",
+    join(REPO_ROOT, "app/src/main.ts"),
+  ]);
+}
+
+if (import.meta.main) {
+  await main();
+}

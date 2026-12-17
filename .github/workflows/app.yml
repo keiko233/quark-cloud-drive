@@ -41,7 +41,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: app/.deb-cache
-          key: spark-debs-${{ hashFiles('app/scripts/download-debs.sh') }}
+          key: spark-debs-${{ hashFiles('app/scripts/download-debs.ts') }}
           restore-keys: |
             spark-debs-
 
@@ -49,7 +49,7 @@ jobs:
         run: command -v aria2c >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends aria2)
 
       - name: Download Spark debs
-        run: ./scripts/download-debs.sh
+        run: bun run scripts/download-debs.ts
         working-directory: app
         timeout-minutes: 20
 

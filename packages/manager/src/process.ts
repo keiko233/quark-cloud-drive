@@ -403,10 +403,23 @@ export class ProcessManager {
   } {
     const isRoot = (process.getuid?.() ?? -1) === 0;
     const env: Record<string, string | undefined> = { ...process.env };
+    const isTypeScript = LAUNCH_SCRIPT.endsWith(".ts");
+    const quotedLauncher = shellQuote(LAUNCH_SCRIPT);
+    const launchCommand = isTypeScript
+      ? `${shellQuote(process.execPath)} run ${quotedLauncher}`
+      : quotedLauncher;
+
     if (isRoot) {
       return {
         command: "su",
-        args: ["-s", "/bin/bash", WINE_USER, "-c", `exec ${LAUNCH_SCRIPT}`],
+        args: ["-s", "/bin/bash", WINE_USER, "-c", `exec ${launchCommand}`],
+        env,
+      };
+    }
+    if (isTypeScript) {
+      return {
+        command: process.execPath,
+        args: ["run", LAUNCH_SCRIPT],
         env,
       };
     }
@@ -579,4 +592,9 @@ async function run(
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+/** Quote one value for the POSIX shell used by `su -c`. */
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", `'\\''`)}'`;
 }

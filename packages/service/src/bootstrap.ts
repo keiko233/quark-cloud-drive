@@ -5,6 +5,7 @@ import { attachStoreHooks, kvStore } from "@quark/drive";
 import { autoWakeBlockReason, isCdpReachable, waitForCdpReady } from "./monitor/wake.ts";
 import { startService } from "./rpc/index.ts";
 import { sleeper } from "./rpc/runtime.ts";
+import { vncProcessManager } from "./rpc/vnc-process.ts";
 import { connect } from "./session/connect.ts";
 
 export interface BootstrapOptions {
@@ -15,6 +16,10 @@ export interface BootstrapOptions {
 export async function bootstrap(options: BootstrapOptions = {}): Promise<void> {
   await kvStore.open();
   attachStoreHooks();
+  processManager.onStop(async () => {
+    await vncProcessManager.stopNow();
+    kvStore.shrinkMemory();
+  });
   startCdpProxy({ onActivity: () => processManager.markActivity() });
   startService();
   void sleeper.start();

@@ -2,6 +2,7 @@ import { deepStrictEqual as assertEquals } from "node:assert/strict";
 import { test } from "bun:test";
 import {
   isOwnProcessGroup,
+  isQuarkOrWineProcess,
   ProcessManager,
   readProcessGroup,
 } from "./process.ts";
@@ -82,6 +83,31 @@ test("status self-heals stale state against liveness", async () => {
   const status = await pm.status();
   assertEquals(status.state, "stopped");
   assertEquals(status.alive, false);
+});
+
+test("isQuarkOrWineProcess catches plugplay.exe, winedevice.exe, and Wine helpers without touching host processes", () => {
+  assertEquals(
+    isQuarkOrWineProcess("plugplay.exe", "C:\\windows\\system32\\plugplay.exe"),
+    true,
+  );
+  assertEquals(
+    isQuarkOrWineProcess("winedevice.exe", "C:\\windows\\system32\\winedevice.exe"),
+    true,
+  );
+  assertEquals(
+    isQuarkOrWineProcess("wine64-preloader", "/opt/deepin-wine8-stable/bin/wine64-preloader"),
+    true,
+  );
+  assertEquals(
+    isQuarkOrWineProcess("crrenderermain", "QuarkCloudDrive.exe --type=renderer"),
+    true,
+  );
+  assertEquals(
+    isQuarkOrWineProcess("crrenderermain", "/usr/bin/chromium --type=renderer"),
+    false,
+  );
+  assertEquals(isQuarkOrWineProcess("bun", "bun --smol run dist/main.js"), false);
+  assertEquals(isQuarkOrWineProcess("Xvfb", "Xvfb :0"), false);
 });
 
 function assertBetween(value: number, lo: number, hi: number): void {

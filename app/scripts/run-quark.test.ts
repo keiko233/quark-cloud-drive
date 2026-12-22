@@ -48,6 +48,9 @@ test("buildQuarkExtraArgs keeps the memory and renderer limits", () => {
   expect(args).toContain("--renderer-process-limit=2");
   expect(args).toContain("--disk-cache-size=16777216");
   expect(args).toContain("--media-cache-size=1");
+  expect(args).toContain("--num-raster-threads=1");
+  expect(args).toContain("--disable-smooth-scrolling");
+  expect(args).toContain("--optimize-for-size");
   expect(args).toContain("SpareRendererForSitePerProcess");
 });
 

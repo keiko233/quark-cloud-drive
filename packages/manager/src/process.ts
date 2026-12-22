@@ -10,7 +10,7 @@
 // while Chromium keeps serving.
 
 import { EventPublisher } from "@quark/config";
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { connect as netConnect } from "node:net";
 import type { ProcessState, ServerStatus } from "@quark/contract/schemas";
@@ -18,9 +18,18 @@ import {
   LAUNCH_SCRIPT,
   log,
   QUARK_CDP_PORT,
+  QUARK_DATA_DIR,
+  QUARK_DISPLAY,
+  VNC_DISPLAY,
   WINE_USER,
+  WINEPREFIX,
   WINESERVER_BIN,
+  XVFB_ONDEMAND,
+  XVFB_SCREEN,
 } from "@quark/config";
+import { reclaimAfterQuarkStop } from "./memory-reclaim.ts";
+
+const DISPLAY_SOCKET = "/tmp/.X11-unix/X0";
 
 const QUARK_HOST = "127.0.0.1";
 
@@ -31,46 +40,65 @@ const QUARK_HOST = "127.0.0.1";
 // instance that would fight over the shared WINEPREFIX / single-instance app.
 const START_GRACE_MS = 60_000;
 
-// Wine builds may report the Chromium thread name or the executable's
-// truncated /proc comm. Match both so an old browser cannot keep the CDP port.
-const DEFAULT_PATTERNS = [
+// Prefixes that uniquely identify a Wine/Quark process via `/proc/<pid>/comm`.
+// Matching by prefix handles both `.exe` suffixes (`plugplay.exe`,
+// `winedevice.exe`) and Linux's 15-byte `/proc/<pid>/comm` truncation.
+const WINE_NAME_PREFIXES = [
   "quarkclouddrive",
   "quark_cloud_dri",
+  "wineserver",
+  "winedevice",
+  "winemenubuilder",
+  "services.exe",
+  "plugplay",
+  "svchost.exe",
+  "explorer.exe",
+  "rpcss.exe",
+  "rundll32",
+  "iexplore",
+  "wineboot",
+  "wine-preloader",
+  "wine64-preloader",
+  "conhost.exe",
+  "start.exe",
+  "tabtip.exe",
+  "crashpad",
+];
+
+// Chromium thread/process names require cmdline to mention "quark" (defense in depth).
+const CHROMIUM_PATTERNS = [
   "crbrowsermain",
   "crgpumain",
   "crutilitymain",
   "crrenderermain",
-  "winedevice",
-  "winemenubuilder",
-  "services.exe",
-  "plugplay",
-  "svchost.exe",
-  "explorer.exe",
-  "rpcss.exe",
-  "rundll32",
-  "iexplore",
-  "wineboot",
-  "wineserver",
 ];
 
-// Names that uniquely identify a Wine/Quark helper — name match is enough, no
-// cmdline check needed. Chromium-derived names additionally require the
-// cmdline to mention "quark" (defence in depth).
-const NAME_ONLY = new Set([
-  "quarkclouddrive",
-  "quark_cloud_dri",
-  "wineserver",
-  "winedevice",
-  "winemenubuilder",
-  "services.exe",
-  "plugplay",
-  "svchost.exe",
-  "explorer.exe",
-  "rpcss.exe",
-  "rundll32",
-  "iexplore",
-  "wineboot",
-]);
+/**
+ * Determine whether a Linux process (`/proc/<pid>/comm` + `cmdline`) belongs
+ * to the managed Quark/Wine session.
+ */
+export function isQuarkOrWineProcess(
+  comm: string,
+  cmdline: string,
+  extraPatterns: readonly string[] = [],
+): boolean {
+  const name = comm.trim().toLowerCase();
+  if (!name) return false;
+  if (WINE_NAME_PREFIXES.some((prefix) => name === prefix || name.startsWith(prefix))) {
+    return true;
+  }
+  const cmdLower = cmdline.toLowerCase();
+  if (CHROMIUM_PATTERNS.some((p) => name.includes(p)) && cmdLower.includes("quark")) {
+    return true;
+  }
+  if (
+    extraPatterns.some((p) => p && name.includes(p.toLowerCase())) &&
+    cmdLower.includes("quark")
+  ) {
+    return true;
+  }
+  return false;
+}
 
 type ProcessEvents = {
   process: { state: ProcessState };
@@ -82,16 +110,26 @@ export class ProcessManager {
 
   private state: ProcessState = "stopped";
   private proc: Bun.Subprocess | null = null;
+  private xvfbProc: Bun.Subprocess | null = null;
   private pgid: number | null = null;
   private startedAt: number | null = null;
   private lastCdpActivity: number | null = null;
   private lastLaunchAt: number | null = null;
   private counts = { start: 0, stop: 0 };
+  private readonly stopHooks = new Set<() => void | Promise<void>>();
 
-  private readonly patterns: string[];
+  private readonly extraPatterns: string[];
 
   constructor(opts: { extraProcessPatterns?: string[] } = {}) {
-    this.patterns = [...DEFAULT_PATTERNS, ...(opts.extraProcessPatterns ?? [])];
+    this.extraPatterns = [...(opts.extraProcessPatterns ?? [])];
+  }
+
+  /** Register a cleanup callback invoked after Quark stops (manual or idle). */
+  onStop(hook: () => void | Promise<void>): () => void {
+    this.stopHooks.add(hook);
+    return () => {
+      this.stopHooks.delete(hook);
+    };
   }
 
   private setState(next: ProcessState): void {
@@ -203,6 +241,7 @@ export class ProcessManager {
 
     log.info("starting Quark via launch script");
     this.setState("starting");
+    await this.ensureXvfbRunning();
     const cmd = this.buildLaunchCommand();
     try {
       this.proc = Bun.spawn([cmd.command, ...cmd.args], {
@@ -255,7 +294,12 @@ export class ProcessManager {
       );
     }
 
-    // Stage 1: process-group kill (standard runtime).
+    // Stage 1: ask wineserver to cleanly terminate every connected Wine process
+    // (including plugplay.exe / winedevice.exe / services.exe) BEFORE killing
+    // wineserver itself.
+    await this.wineserverK();
+
+    // Stage 2: process-group + by-name SIGTERM for any remaining processes.
     if (targetPgid !== null) {
       try {
         process.kill(-targetPgid, "SIGTERM");
@@ -263,17 +307,16 @@ export class ProcessManager {
         // group may already be gone
       }
     }
-
-    // Stage 2: by-name kill (spark runtime where the wrapper exited early).
     await this.killByName("SIGTERM");
 
-    // Wait up to 5s for everything to drain.
-    const deadline = Date.now() + 5000;
+    // Wait up to 4s for everything to drain.
+    const deadline = Date.now() + 4000;
     while (Date.now() < deadline) {
       if (!(await this.quarkProcessesAlive())) break;
-      await sleep(200);
+      await sleep(150);
     }
 
+    // Stage 3: force-kill any stubborn stragglers, then final wineserver sweep.
     if (targetPgid !== null) {
       try {
         process.kill(-targetPgid, "SIGKILL");
@@ -282,9 +325,10 @@ export class ProcessManager {
       }
     }
     await this.killByName("SIGKILL");
-
-    // Final safety net: kill wineserver so it can't respawn Quark.
     await this.wineserverK();
+
+    // Tear down on-demand Xvfb so its ~18 MiB RSS drops to 0 while stopped.
+    await this.stopOwnedXvfb();
 
     this.proc = null;
     this.pgid = null;
@@ -292,6 +336,29 @@ export class ProcessManager {
     this.lastLaunchAt = null;
     this.counts.stop++;
     this.setState("stopped");
+
+    for (const hook of this.stopHooks) {
+      try {
+        await hook();
+      } catch (error) {
+        log.warn(`onStop cleanup hook failed: ${error}`);
+      }
+    }
+
+    // Evict active_file page cache for Wine/Quark binaries and trim JSC + glibc.
+    const reclaimRoots = [
+      process.env["WINEPREFIX"] || WINEPREFIX,
+      "/opt/deepin-wine8-stable",
+      process.env["QUARK_DATA_DIR"] || QUARK_DATA_DIR,
+    ].filter(Boolean);
+    const reclaimed = reclaimAfterQuarkStop(reclaimRoots);
+    if (reclaimed.evictedFiles > 0) {
+      const mib = (reclaimed.evictedBytes / (1024 * 1024)).toFixed(1);
+      log.debug(
+        `reclaimed ${reclaimed.evictedFiles} cached Wine/Quark files (${mib} MiB, malloc_trim=${reclaimed.trimmed})`,
+      );
+    }
+
     return this.status();
   }
 
@@ -406,16 +473,14 @@ export class ProcessManager {
         const stat = await readFile(`/proc/${pid}/stat`, "utf8");
         const state = stat[stat.lastIndexOf(")") + 2];
         if (state === "Z") continue;
-        const name = (await readFile(`/proc/${pid}/comm`, "utf8")).trim()
-          .toLowerCase();
-        if (!this.patterns.some((p) => name.includes(p))) continue;
+        const name = await readFile(`/proc/${pid}/comm`, "utf8");
         let cmdline = "";
         try {
           cmdline = await readFile(`/proc/${pid}/cmdline`, "utf8");
         } catch {
           // unreadable — skip
         }
-        if (!NAME_ONLY.has(name) && !cmdline.toLowerCase().includes("quark")) {
+        if (!isQuarkOrWineProcess(name, cmdline, this.extraPatterns)) {
           continue;
         }
         pids.push(pid);
@@ -441,6 +506,8 @@ export class ProcessManager {
   }
 
   private async wineserverK(): Promise<void> {
+    const prefix = process.env["WINEPREFIX"] || WINEPREFIX;
+    if (!existsSync(WINESERVER_BIN)) return;
     if ((process.getuid?.() ?? -1) === 0) {
       await run([
         "su",
@@ -448,13 +515,86 @@ export class ProcessManager {
         "/bin/bash",
         WINE_USER,
         "-c",
-        `${WINESERVER_BIN} -k`,
+        `WINEPREFIX=${shellQuote(prefix)} ${shellQuote(WINESERVER_BIN)} -k`,
       ]).catch(
         () => {},
       );
     } else {
-      await run([WINESERVER_BIN, "-k"]).catch(() => {});
+      await run([WINESERVER_BIN, "-k"], {
+        ...process.env,
+        WINEPREFIX: prefix,
+      }).catch(() => {});
     }
+  }
+
+  private async ensureXvfbRunning(): Promise<void> {
+    if (!XVFB_ONDEMAND || QUARK_DISPLAY === "xorg") return;
+    if (this.xvfbProc && this.xvfbProc.exitCode === null) return;
+    try {
+      if (statSync(DISPLAY_SOCKET).isSocket()) return;
+    } catch {
+      // socket absent — spawn Xvfb lazily
+    }
+    if (!Bun.which("Xvfb")) return;
+
+    rmSync("/tmp/.X0-lock", { force: true });
+    rmSync(DISPLAY_SOCKET, { force: true });
+    mkdirSync("/tmp/.X11-unix", { recursive: true });
+    log.info(`starting on-demand Xvfb (${VNC_DISPLAY}, ${XVFB_SCREEN})`);
+    this.xvfbProc = Bun.spawn(
+      [
+        "Xvfb",
+        VNC_DISPLAY,
+        "-screen",
+        "0",
+        XVFB_SCREEN,
+        "-ac",
+        "-nolisten",
+        "tcp",
+        "-extension",
+        "GLX",
+        "-dpi",
+        "96",
+      ],
+      { stdout: "ignore", stderr: "ignore" },
+    );
+    const deadline = Date.now() + 4_000;
+    while (Date.now() < deadline) {
+      if (this.xvfbProc.exitCode !== null) break;
+      try {
+        if (statSync(DISPLAY_SOCKET).isSocket()) return;
+      } catch {
+        // waiting for X socket
+      }
+      await sleep(100);
+    }
+  }
+
+  private async stopOwnedXvfb(): Promise<void> {
+    const proc = this.xvfbProc;
+    this.xvfbProc = null;
+    if (!proc) return;
+    if (proc.exitCode === null) {
+      try {
+        proc.kill("SIGTERM");
+      } catch {
+        // already gone
+      }
+      const exited = await Promise.race([
+        proc.exited.then(() => true),
+        sleep(1_500).then(() => false),
+      ]);
+      if (!exited && proc.exitCode === null) {
+        try {
+          proc.kill("SIGKILL");
+        } catch {
+          // ignore
+        }
+        await proc.exited.catch(() => {});
+      }
+    }
+    rmSync("/tmp/.X0-lock", { force: true });
+    rmSync(DISPLAY_SOCKET, { force: true });
   }
 }
 
@@ -495,9 +635,14 @@ export function isOwnProcessGroup(
 
 async function run(
   cmd: string[],
+  env?: Record<string, string | undefined>,
 ): Promise<{ ok: boolean; stdout: string; stderr: string }> {
   try {
-    const p = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe" });
+    const p = Bun.spawn(cmd, {
+      stdout: "pipe",
+      stderr: "pipe",
+      ...(env ? { env } : {}),
+    });
     const [code, stdout, stderr] = await Promise.all([
       p.exited,
       new Response(p.stdout).text(),

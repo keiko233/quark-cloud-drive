@@ -23,7 +23,9 @@ services:
       QUARK_AUTOSTART: "${QUARK_AUTOSTART:-true}"
       BUN_JSC_FORCE_RAM_SIZE: "${BUN_JSC_FORCE_RAM_SIZE:-100663296}"
 
-      # Spawn x11vnc lazily only when a browser connects to `/vnc`.
+      # Spawn Xvfb and x11vnc lazily so stopped RSS drops to server-only baseline.
+      XVFB_ONDEMAND: "${XVFB_ONDEMAND:-true}"
+      XVFB_SCREEN: "${XVFB_SCREEN:-800x600x16}"
       VNC_ONDEMAND: "${VNC_ONDEMAND:-true}"
       VNC_IDLE_STOP_MS: "${VNC_IDLE_STOP_MS:-60000}"
 

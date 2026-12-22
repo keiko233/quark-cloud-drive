@@ -144,6 +144,12 @@ export class VncProcessManager {
     this.stopOwnedChild();
   }
 
+  /** Immediately stop any owned on-demand x11vnc process (e.g. when Quark stops). */
+  async stopNow(): Promise<void> {
+    this.clearIdleTimer();
+    await this.stopOwnedChild();
+  }
+
   private clearIdleTimer(): void {
     if (this.idleTimer !== null) {
       clearTimeout(this.idleTimer);

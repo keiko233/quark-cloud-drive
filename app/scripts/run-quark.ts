@@ -210,6 +210,8 @@ export function buildGpuFlags(useHwXorg: boolean, hasDri: boolean): string {
   }
   return `--disable-gpu
     --disable-gpu-compositing
+    --disable-software-rasterizer
+    --disable-accelerated-2d-canvas
     --disable-webgl
     --disable-3d-apis`;
 }
@@ -231,6 +233,9 @@ export function buildQuarkExtraArgs(
     --no-first-run
     --no-pings
     --mute-audio
+    --disable-smooth-scrolling
+    --num-raster-threads=1
+    --js-flags=--optimize-for-size\ --max-old-space-size=192
     --renderer-process-limit=${rendererLimit}
     --disk-cache-size=16777216
     --media-cache-size=1
@@ -323,10 +328,10 @@ function findGpu(): { pci: string; vendor: string; busId: string } | null {
 
 async function main(): Promise<void> {
   process.env.MESA_GL_VERSION_OVERRIDE = "4.5";
-  process.env.WINEFSYNC = "1";
-  process.env.WINESYNC = "1";
+  // Disable audio drivers in headless Wine; D3D overrides are appended below
+  // when hardware Xorg/DRI is inactive.
   process.env.WINEDLLOVERRIDES = process.env.WINEDLLOVERRIDES ||
-    "winemenubuilder.exe=d;mscoree,mshtml=";
+    "winemenubuilder.exe=d;mscoree,mshtml=;winepulse.drv,winealsa.drv=d";
   process.env.DISPLAY = process.env.DISPLAY || ":0";
   process.env.WINEPREFIX = process.env.WINEPREFIX || "/opt/spark-bottle";
   process.env.WINE_BIN = process.env.WINE_BIN ||
@@ -434,27 +439,35 @@ async function main(): Promise<void> {
   }
 
   if (!useHwXorg) {
-    console.log(
-      "--- Starting Xvfb (headless virtual display, GLX disabled to avoid Mesa/LLVM RSS) ---",
-    );
     delete process.env.MESA_GL_VERSION_OVERRIDE;
     delete process.env.MESA_LOADER_DRIVER_OVERRIDE;
-    spawnBackground([
-      "Xvfb",
-      ":0",
-      "-screen",
-      "0",
-      process.env.XVFB_SCREEN || "1024x768x16",
-      "-ac",
-      "-noreset",
-      "-nolisten",
-      "tcp",
-      "-extension",
-      "GLX",
-      "-dpi",
-      "96",
-    ]);
-    await waitForSocket(4_000);
+    if (!process.env.WINEDLLOVERRIDES.includes("d3d11=")) {
+      process.env.WINEDLLOVERRIDES += ";d3d9,d3d10,d3d11,dxgi=d";
+    }
+    if ((process.env.XVFB_ONDEMAND || "true") === "false") {
+      console.log(
+        "--- Starting persistent Xvfb (XVFB_ONDEMAND=false, GLX disabled) ---",
+      );
+      spawnBackground([
+        "Xvfb",
+        ":0",
+        "-screen",
+        "0",
+        process.env.XVFB_SCREEN || "800x600x16",
+        "-ac",
+        "-nolisten",
+        "tcp",
+        "-extension",
+        "GLX",
+        "-dpi",
+        "96",
+      ]);
+      await waitForSocket(4_000);
+    } else {
+      console.log(
+        "--- Display mode: on-demand Xvfb managed by ProcessManager ---",
+      );
+    }
   }
 
   if ((process.env.VNC_ONDEMAND || "true") === "false") {
@@ -542,12 +555,18 @@ async function main(): Promise<void> {
   }
 
   if (isRoot()) {
-    await runCommand(["chown", "-R", "wineuser:wineuser", dataDir]);
-    await runCommand(["chmod", "-R", "u+rwX", dataDir]);
-    const dataWritable = await runCommand(
+    let dataWritable = await runCommand(
       ["su", "-s", "/bin/bash", "wineuser", "-c", `test -w ${shellQuote(dataDir)}`],
       { quiet: true, noThrow: true },
     );
+    if (dataWritable.code !== 0) {
+      await runCommand(["chown", "-R", "wineuser:wineuser", dataDir]);
+      await runCommand(["chmod", "-R", "u+rwX", dataDir]);
+      dataWritable = await runCommand(
+        ["su", "-s", "/bin/bash", "wineuser", "-c", `test -w ${shellQuote(dataDir)}`],
+        { quiet: true, noThrow: true },
+      );
+    }
     if (dataWritable.code !== 0) {
       console.error(
         `ERROR: Quark data directory is not writable by wineuser: ${dataDir}`,
@@ -626,8 +645,6 @@ async function main(): Promise<void> {
       "XDG_RUNTIME_DIR=/tmp/runtime-wineuser",
       "WINEDEBUG=-all",
       `WINEDLLOVERRIDES=${quote(process.env.WINEDLLOVERRIDES)}`,
-      `WINEFSYNC=${quote(process.env.WINEFSYNC)}`,
-      `WINESYNC=${quote(process.env.WINESYNC)}`,
       `${quote(process.env.WINE_BIN)} wineboot --init`,
     ].join(" ") + " >/tmp/wineboot-init.log 2>&1";
     const result = await runCommand(

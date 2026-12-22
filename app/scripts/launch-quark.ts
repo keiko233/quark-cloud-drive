@@ -80,7 +80,7 @@ async function main(): Promise<void> {
   process.env.LIBVA_DRIVER_NAME = process.env.LIBVA_DRIVER_NAME ?? "";
   process.env.WINEDEBUG = process.env.WINEDEBUG || "-all";
   process.env.WINEDLLOVERRIDES = process.env.WINEDLLOVERRIDES ||
-    "winemenubuilder.exe=d;mscoree,mshtml=";
+    "winemenubuilder.exe=d;mscoree,mshtml=;winepulse.drv,winealsa.drv=d";
   process.env.XDG_RUNTIME_DIR = "/tmp/runtime-wineuser";
   process.env.ALSA_CONFIG_PATH = "/tmp/runtime-wineuser/asoundrc";
 
@@ -137,6 +137,10 @@ async function main(): Promise<void> {
     cdpPort,
     extraArgs: splitArgs(process.env.QUARK_EXTRA_ARGS),
   });
+  const niceBin = Bun.which("nice");
+  if (niceBin) {
+    execReplace(niceBin, ["-n", "10", wineBin, ...args]);
+  }
   execReplace(wineBin, args);
 }
 

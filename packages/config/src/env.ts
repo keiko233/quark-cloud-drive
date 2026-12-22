@@ -220,9 +220,15 @@ export const CDP_PROXY_BIND = env["CDP_PROXY_BIND"] ?? "0.0.0.0";
 export const QUARK_AUTOSTART = envBool("QUARK_AUTOSTART", true);
 
 export const WINE_USER = env["WINE_USER"] ?? "wineuser";
+export const WINEPREFIX = env["WINEPREFIX"] ?? "/opt/spark-bottle";
+export const QUARK_DATA_DIR = (env["QUARK_DATA_DIR"] ?? "").trim();
 export const WINE_BIN = env["WINE_BIN"] ?? "/opt/deepin-wine8-stable/bin/wine";
 export const WINESERVER_BIN = env["WINESERVER_BIN"] ??
   "/opt/deepin-wine8-stable/bin/wineserver";
+export const QUARK_DISPLAY = (env["QUARK_DISPLAY"] ?? "xvfb").trim().toLowerCase();
+/** Spawn Xvfb lazily with Quark and tear it down on stop so Xvfb RSS drops to 0. */
+export const XVFB_ONDEMAND = envBool("XVFB_ONDEMAND", true);
+export const XVFB_SCREEN = env["XVFB_SCREEN"] ?? "800x600x16";
 
 /**
  * Launch script resolution: an explicit LAUNCH_SCRIPT wins; otherwise the

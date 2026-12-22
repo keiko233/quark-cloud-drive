@@ -11,6 +11,9 @@ services:
     init: true
 
     environment:
+      # `wine` (default) or experimental pure-Bun `headless` (zero Wine/Xvfb).
+      QUARK_MODE: "${QUARK_MODE:-wine}"
+      QUARK_COOKIE: "${QUARK_COOKIE:-}"
       QUARK_DISPLAY: "${QUARK_DISPLAY:-xvfb}"
       MESA_LOADER_DRIVER_OVERRIDE: "${MESA_LOADER_DRIVER_OVERRIDE:-}"
       QUARK_RUNTIME: "${QUARK_RUNTIME:-spark}"

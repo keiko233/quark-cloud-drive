@@ -5,7 +5,9 @@ import type { ClientEvent } from "@quark/contract/schemas";
 import {
   Channel,
   controlCloudTasks,
+  clearDownloadTargetCache,
   controlDownloads,
+  cookieStore,
   getAccount,
   getFile,
   getOperationQueue,
@@ -17,6 +19,7 @@ import {
   listDownloads,
   listFiles,
   loginStatus,
+  loginStatusCache,
   prepareDownloadLink,
   QuarkApiError,
   readLoginStateRaw,
@@ -84,6 +87,24 @@ export const driveProcedures = {
       return new File([Uint8Array.from(bytes)], "login-qrcode.png", {
         type: "image/png",
       });
+    }),
+
+  setLoginCookie: (
+    input: { cookie: string; userAgent?: string },
+    _opts?: ProcedureCallOptions,
+  ) =>
+    runProcedure(async () => {
+      const savedCookies = await cookieStore.setFromHeader(
+        input.cookie,
+        input.userAgent,
+      );
+      loginStatusCache.delete("s");
+      clearDownloadTargetCache();
+      const status = await withDriveSession(
+        () => loginStatus({ raw: false }),
+        { login: false },
+      ).catch(() => ({ loggedIn: false }));
+      return { savedCookies, loggedIn: status.loggedIn };
     }),
 
   loginStatus: (
@@ -371,6 +392,19 @@ export const apiRoutes = new Elysia({ name: "quark-api" })
       detail: {
         tags: ["Auth"],
         description: clientContract.loginQRCode.description,
+      },
+    },
+  )
+
+  .post(
+    clientContract.setLoginCookie.path,
+    ({ body }) => driveProcedures.setLoginCookie(body),
+    {
+      body: clientContract.setLoginCookie.body,
+      response: clientContract.setLoginCookie.output,
+      detail: {
+        tags: ["Auth"],
+        description: clientContract.setLoginCookie.description,
       },
     },
   )

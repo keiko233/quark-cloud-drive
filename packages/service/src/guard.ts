@@ -1,12 +1,23 @@
 import { AppError } from "@quark/contract";
-import { log } from "@quark/config";
+import { IS_HEADLESS_MODE, log } from "@quark/config";
 import { processManager } from "@quark/manager";
-import { readLoginStateRaw } from "@quark/drive";
+import { cookieStore, readLoginStateRaw } from "@quark/drive";
 import { autoWakeBlockReason, ensureQuarkAwake } from "./monitor/wake.ts";
 import { connect, hasAttachedSession } from "./session/connect.ts";
 
 /** Shared policy for REST and MCP; only real requests can wake a sleeping app. */
 async function requireSession({ login = true } = {}): Promise<void> {
+  if (IS_HEADLESS_MODE) {
+    await cookieStore.load();
+    if (login && !cookieStore.hasAuthCookies()) {
+      throw new AppError("UNAUTHORIZED", {
+        message:
+          "Headless mode has no saved Quark cookies; POST /login/cookie or set QUARK_COOKIE.",
+      });
+    }
+    return;
+  }
+
   const blocked = await autoWakeBlockReason();
   if (blocked) throw new AppError("SERVICE_UNAVAILABLE", { message: blocked });
 

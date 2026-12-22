@@ -340,12 +340,34 @@ async function main(): Promise<void> {
     "/opt/deepin-wine8-stable/bin/wineserver";
   process.env.QUARK_RUNTIME = process.env.QUARK_RUNTIME || "spark";
 
+  const quarkMode = (process.env.QUARK_MODE || "wine").trim().toLowerCase();
   console.log("=== quark-docker startup ===");
+  console.log(`  QUARK_MODE    : ${quarkMode}`);
   console.log(`  QUARK_RUNTIME : ${process.env.QUARK_RUNTIME}`);
   console.log(`  WINEPREFIX    : ${process.env.WINEPREFIX}`);
   console.log(`  WINE_BIN      : ${process.env.WINE_BIN}`);
   console.log(`  DISPLAY       : ${process.env.DISPLAY}`);
   console.log(`  Running as UID: ${process.getuid?.() ?? "unknown"}`);
+
+  if (quarkMode === "headless") {
+    const headlessDownloads = process.env.QUARK_DOWNLOADS_DIR ||
+      "/opt/spark-bottle/drive_c/users/wineuser/Downloads";
+    mkdirSync(headlessDownloads, { recursive: true });
+    process.env.QUARK_DOWNLOADS_DIR = headlessDownloads;
+    process.env.QUARK_AUTOSTART = "false";
+    console.log(
+      `--- Experimental pure-Bun headless mode: skipping Xvfb/Xorg/x11vnc/Wine (downloads: ${headlessDownloads}) ---`,
+    );
+    process.chdir(REPO_ROOT);
+    process.env.NODE_ENV = process.env.NODE_ENV || "production";
+    process.env.BUN_JSC_forceRAMSize = process.env.BUN_JSC_FORCE_RAM_SIZE ||
+      "100663296";
+    const bundledEntry = join(REPO_ROOT, "dist/main.js");
+    const entrypoint = existsSync(bundledEntry)
+      ? bundledEntry
+      : join(REPO_ROOT, "app/src/main.ts");
+    execReplace(process.execPath, ["--smol", "run", entrypoint]);
+  }
 
   rmSync("/tmp/.X0-lock", { force: true });
   rmSync(DISPLAY_SOCKET, { force: true });

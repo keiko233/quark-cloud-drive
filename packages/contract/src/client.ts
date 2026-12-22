@@ -9,6 +9,8 @@ import {
   QuarkFileInfoSchema,
   QuarkFileListSchema,
   QuarkLoginStatusSchema,
+  SetLoginCookieInputSchema,
+  SetLoginCookieResultSchema,
   QuarkShareImportSchema,
   QuarkShareSubmissionSchema,
   QuarkShareUrlSchema,
@@ -94,6 +96,19 @@ export const clientContract = {
       "Use when login_status reports the account is signed out.",
     ].join("\n"),
     binary: true,
+    mcp: { tool: true, readOnlyHint: false },
+  },
+
+  setLoginCookie: {
+    method: "POST",
+    path: "/login/cookie",
+    description: [
+      "Persist a `.quark.cn` Cookie header into SQLite and immediately verify",
+      "login status. Primary sign-in/refresh mechanism for experimental",
+      "`QUARK_MODE=headless` (pure-Bun, zero-Wine) deployments.",
+    ].join("\n"),
+    body: SetLoginCookieInputSchema,
+    output: SetLoginCookieResultSchema,
     mcp: { tool: true, readOnlyHint: false },
   },
 

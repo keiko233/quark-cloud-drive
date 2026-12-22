@@ -69,6 +69,10 @@ export {
   getHomePage,
 } from "./browser/page-utils.ts";
 export { kvStore } from "./store/kv.ts";
+export { cookieStore } from "./store/cookie-store.ts";
+export { createDirectQuarkTransport, flushDirectPuus } from "./api/direct-transport.ts";
+export { nativeDownloader, NativeHeadlessDownloader } from "./stream/native-downloader.ts";
+export { loginStatusCache } from "./cache/caches.ts";
 export type { TaskRecord } from "./store/kv.ts";
 export { attachStoreHooks } from "./store/hooks.ts";
 export { getRuntimeConfig, updateRuntimeConfig } from "./store/config.ts";

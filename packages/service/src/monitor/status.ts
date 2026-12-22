@@ -5,6 +5,7 @@ import type {
   RuntimeStatus,
   ServerStatus,
 } from "@quark/contract/schemas";
+import { IS_HEADLESS_MODE } from "@quark/config";
 import { kvStore } from "@quark/drive";
 
 const STATUS_KEY = "runtime.status";
@@ -31,7 +32,7 @@ export function scoreRuntimeStatus(
 ): { health: RuntimeHealth; healthScore: number } {
   // A deliberately explainable score: process 50, authentication 30, queue
   // pressure 20. It describes readiness for API work, not host CPU usage.
-  let score = process.state === "running"
+  let score = IS_HEADLESS_MODE || process.state === "running"
     ? 50
     : process.state === "starting"
     ? 20

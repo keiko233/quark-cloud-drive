@@ -217,7 +217,17 @@ export const CDP_READY_POLL_MS = envInt("CDP_READY_POLL_MS", 500);
 export const QUARK_CDP_PORT = envInt("QUARK_CDP_PORT", 9222);
 export const CDP_PROXY_PORT = envInt("CDP_PROXY_PORT", 9223);
 export const CDP_PROXY_BIND = env["CDP_PROXY_BIND"] ?? "0.0.0.0";
-export const QUARK_AUTOSTART = envBool("QUARK_AUTOSTART", true);
+export type QuarkMode = "wine" | "headless";
+/** Runtime mode: `wine` (default) or experimental pure-Bun `headless` (zero Wine/Xvfb). */
+export const QUARK_MODE: QuarkMode =
+  (env["QUARK_MODE"] ?? "wine").trim().toLowerCase() === "headless"
+    ? "headless"
+    : "wine";
+export const IS_HEADLESS_MODE = QUARK_MODE === "headless";
+/** Optional initial `.quark.cn` Cookie header for zero-touch `QUARK_MODE=headless` boot. */
+export const QUARK_COOKIE = (env["QUARK_COOKIE"] ?? "").trim();
+
+export const QUARK_AUTOSTART = envBool("QUARK_AUTOSTART", !IS_HEADLESS_MODE);
 
 export const WINE_USER = env["WINE_USER"] ?? "wineuser";
 export const WINEPREFIX = env["WINEPREFIX"] ?? "/opt/spark-bottle";

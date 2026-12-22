@@ -1,6 +1,7 @@
 import type { QuarkDownloadStartResult } from "@quark/contract/schemas";
 import { QuarkApiError } from "../api/http.ts";
-import { log } from "@quark/config";
+import { IS_HEADLESS_MODE, log, QUARK_DOWNLOADS_DIR } from "@quark/config";
+import { nativeDownloader } from "../stream/native-downloader.ts";
 import { getQuarkPage, getQuarkTransport } from "./quark-session.ts";
 import {
   resolveDownloadDirInBrowser,
@@ -21,6 +22,35 @@ export async function startDownload(
 ): Promise<QuarkDownloadStartResult> {
   const fid = input.fid.trim();
   if (fid === "") throw new Error("startDownload: fid is required");
+
+  if (IS_HEADLESS_MODE) {
+    const defaultUnixDir = QUARK_DOWNLOADS_DIR || "/tmp/quark-downloads";
+    const target = resolveDownloadTargetDir({
+      targetDir: input.targetDir,
+      defaultWineDir: "C:\\users\\wineuser\\Downloads",
+      defaultUnixDir,
+    });
+    const info = await fetchQuarkFileInfo(getQuarkTransport(), fid);
+    const task = nativeDownloader.start({
+      fid: info.fid,
+      name: info.name,
+      dir: info.dir,
+      sizeBytes: info.size ?? null,
+      unixDir: target.unixPath ?? defaultUnixDir,
+    });
+    log.debug(
+      `startDownload (headless): queued fid=${info.fid} dir=${info.dir} to ${target.unixPath ?? defaultUnixDir}`,
+    );
+    return {
+      fid: info.fid,
+      name: info.name,
+      dir: info.dir,
+      sizeBytes: info.size ?? null,
+      directory: target.unixPath ?? defaultUnixDir,
+      taskId: task.taskId,
+      ...(input.raw === true ? { raw: { getFile: info.raw, task } } : {}),
+    };
+  }
 
   const page = await getQuarkPage();
   const defaultWineDir = await resolveDownloadDirInBrowser(page);

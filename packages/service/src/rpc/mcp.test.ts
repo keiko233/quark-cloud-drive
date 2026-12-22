@@ -62,6 +62,7 @@ test("MCP exposes only drive tools with flat arguments; the URL-only v1 REST rou
     "login_qr_code",
     "login_status",
     "save_share",
+    "set_login_cookie",
     "start_download",
   ]);
   const download = tools.find((item: { name: string }) => item.name === "start_download");

@@ -1,4 +1,6 @@
-import { log, QUARK_LINK_TTL_SECONDS } from "@quark/config";
+import { IS_HEADLESS_MODE, log, QUARK_LINK_TTL_SECONDS } from "@quark/config";
+import { createDirectQuarkTransport, flushDirectPuus } from "../api/direct-transport.ts";
+import { cookieStore } from "../store/cookie-store.ts";
 import type { CdpCookie, CdpPage } from "../browser/cdp-client.ts";
 import {
   buildQuarkAuthFlushUrl,
@@ -265,6 +267,9 @@ export async function captureQuarkDownloadAuth(
     );
   }
 
+  // Persist Wine session cookies so switching to `QUARK_MODE=headless` works seamlessly.
+  void cookieStore.syncFromCdpCookies([...cookieMap.values()], userAgent);
+
   return { cookieHeader, userAgent };
 }
 
@@ -288,8 +293,31 @@ async function resolveAndCacheTargetInSession(
   rawDownload: Record<string, unknown>;
 }> {
   const nowMs = options.nowMs ?? Date.now();
-  const page = await getQuarkPage();
-  const transport = getQuarkTransport(page);
+  let transport;
+  let auth: { cookieHeader: string; userAgent: string };
+
+  if (IS_HEADLESS_MODE) {
+    transport = createDirectQuarkTransport({ fetchImpl: options.fetchImpl });
+    if (options.forceFlush || !cookieStore.hasPuus()) {
+      await flushDirectPuus({ fetchImpl: options.fetchImpl });
+    }
+    const cookieHeader = cookieStore.getHeader();
+    if (!cookieHeader) {
+      throw new QuarkApiError(
+        "Headless Quark cookies are not configured; POST /login/cookie or set QUARK_COOKIE",
+        { status: 401, code: 31001 },
+      );
+    }
+    auth = { cookieHeader, userAgent: cookieStore.getUserAgent() };
+  } else {
+    const page = await getQuarkPage();
+    transport = getQuarkTransport(page);
+    auth = await captureQuarkDownloadAuth(page, {
+      forceFlush: options.forceFlush,
+      nowMs,
+      fetchImpl: options.fetchImpl,
+    });
+  }
 
   const info = options.knownInfo ?? await fetchQuarkFileInfo(transport, fid);
   if (info.dir) {
@@ -298,11 +326,6 @@ async function resolveAndCacheTargetInSession(
     );
   }
 
-  const auth = await captureQuarkDownloadAuth(page, {
-    forceFlush: options.forceFlush,
-    nowMs,
-    fetchImpl: options.fetchImpl,
-  });
   const downloaded = await fetchQuarkFileDownload(transport, fid);
 
   const target: CachedDownloadTarget = {

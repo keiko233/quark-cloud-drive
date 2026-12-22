@@ -456,6 +456,20 @@ export const QuarkShareImportSchema = z.object({
 
 // ─── Account / login ─────────────────────────────────────────────────────────
 
+export const SetLoginCookieInputSchema = z.object({
+  cookie: z.string().trim().min(1).describe(
+    "Raw `.quark.cn` Cookie header string (e.g. `__pus=...; __puus=...`).",
+  ),
+  userAgent: z.string().trim().min(1).optional().describe(
+    "Optional Quark PC Electron User-Agent override.",
+  ),
+}).strict();
+
+export const SetLoginCookieResultSchema = z.object({
+  savedCookies: z.number().int().nonnegative(),
+  loggedIn: z.boolean(),
+});
+
 export const QuarkLoginStatusSchema = z.object({
   loggedIn: z.boolean().describe(
     "True when the renderer session is authenticated against Quark's API.",

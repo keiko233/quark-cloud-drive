@@ -2,7 +2,8 @@ import {
   QUARK_HOME_PAGE_URL,
   QUARK_LOGIN_PAGE_URL,
 } from "../consts.ts";
-import { log } from "@quark/config";
+import { IS_HEADLESS_MODE, log } from "@quark/config";
+import { cookieStore } from "../store/cookie-store.ts";
 import { getBrowserContext } from "../browser/page-utils.ts";
 import { getOperationQueue } from "../browser/context.ts";
 import { loginStatusCache } from "../cache/caches.ts";
@@ -30,6 +31,9 @@ function projectLoginStatus(
  * logged-out state, and it never touches the UI or the operation queue.
  */
 export function readLoginStateRaw(): LoginState {
+  if (IS_HEADLESS_MODE) {
+    return cookieStore.hasAuthCookies() ? "logged_in" : "logged_out";
+  }
   try {
     const context = getBrowserContext();
     const pages = context.pages();

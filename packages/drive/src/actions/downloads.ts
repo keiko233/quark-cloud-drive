@@ -4,7 +4,8 @@ import type {
   QuarkDownloadQueue,
   QuarkDownloadTask,
 } from "@quark/contract/schemas";
-import { log } from "@quark/config";
+import { IS_HEADLESS_MODE, log } from "@quark/config";
+import { nativeDownloader } from "../stream/native-downloader.ts";
 import { getQuarkPage } from "./quark-session.ts";
 import {
   controlQuarkDownloadInBrowser,
@@ -32,6 +33,9 @@ export interface ControlDownloadsInput {
 export async function listDownloads(
   options: ListDownloadsOptions = {},
 ): Promise<QuarkDownloadQueue> {
+  if (IS_HEADLESS_MODE) {
+    return nativeDownloader.list(options.taskId);
+  }
   const page = await getQuarkPage();
   const snapshot = await readQuarkDownloadQueueInBrowser(page);
 
@@ -73,6 +77,9 @@ export async function controlDownloads(
     throw new Error("controlDownloads: taskIds is required");
   }
 
+  if (IS_HEADLESS_MODE) {
+    return nativeDownloader.control(taskIds, input.operation);
+  }
   const page = await getQuarkPage();
   const result = await controlQuarkDownloadInBrowser(page, {
     taskIds,
@@ -94,5 +101,6 @@ export async function controlDownloads(
 
 /** Check root and child transfers before the runtime goes idle. */
 export async function hasActiveDownloads(): Promise<boolean> {
+  if (IS_HEADLESS_MODE) return nativeDownloader.hasActive();
   return hasActiveQuarkDownloadsInBrowser(await getQuarkPage());
 }

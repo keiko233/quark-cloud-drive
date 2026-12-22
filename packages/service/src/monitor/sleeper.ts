@@ -9,7 +9,7 @@ import type {
   ServerStatus,
 } from "@quark/contract/schemas";
 import { EventPublisher } from "@quark/config";
-import { log } from "@quark/config";
+import { IS_HEADLESS_MODE, log } from "@quark/config";
 import { processManager } from "@quark/manager";
 import {
   fetchQuarkTaskCounts,
@@ -123,7 +123,9 @@ export class Sleeper {
     // Page URL inspection is local and cheap. It is deliberately before any
     // transport-panel operation, and a login renderer is sufficient to mark
     // the session logged out.
-    const login = process.state === "stopped" || process.state === "starting"
+    const login = IS_HEADLESS_MODE
+      ? readLoginStateRaw()
+      : process.state === "stopped" || process.state === "starting"
       ? "unknown"
       : readLoginStateRaw();
     const now = Date.now();
@@ -229,7 +231,7 @@ export class Sleeper {
     );
     this.events.publish("status", { status });
 
-    if (!config.enabled || probe.state === "starting") return;
+    if (IS_HEADLESS_MODE || !config.enabled || probe.state === "starting") return;
     if (probe.login !== "logged_in" && Date.now() < this.loginGraceUntil) return;
 
     let decision: IdleDecision = { action: "none" };

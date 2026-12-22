@@ -157,11 +157,12 @@ async function proxyDevtoolsAsset(rest: string): Promise<Response> {
       `http://${hostname}:${port}/devtools${rest}`,
       { signal: AbortSignal.timeout(10000) },
     );
-    const body = await resp.arrayBuffer();
-    const headers: Record<string, string> = {};
+    const headers = new Headers();
     const contentType = resp.headers.get("content-type");
-    if (contentType) headers["content-type"] = contentType;
-    return new Response(body, { status: resp.status, headers });
+    if (contentType) headers.set("content-type", contentType);
+    const cacheControl = resp.headers.get("cache-control");
+    if (cacheControl) headers.set("cache-control", cacheControl);
+    return new Response(resp.body, { status: resp.status, headers });
   } catch (error) {
     return new Response(`devtools http proxy error: ${error}`, { status: 502 });
   }

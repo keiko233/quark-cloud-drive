@@ -55,9 +55,7 @@ export function toTcpConn(socket: Socket): TcpConn {
       };
       socket.on("data", (chunk: Uint8Array) => {
         try {
-          controller.enqueue(
-            new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength),
-          );
+          controller.enqueue(chunk);
         } catch {
           // consumer went away — the socket is torn down by `cancel`
         }
@@ -105,10 +103,8 @@ export function connectTcp(port: number, host = QUARK_HOST): Promise<TcpConn> {
 
 // ── WebSocket helpers ────────────────────────────────────────────────────────
 
-async function wsAccept(key: string): Promise<string> {
-  const data = new TextEncoder().encode(key + WS_GUID);
-  const digest = await crypto.subtle.digest("SHA-1", data);
-  return btoa(String.fromCharCode(...new Uint8Array(digest)));
+function wsAccept(key: string): string {
+  return new Bun.CryptoHasher("sha1").update(key + WS_GUID).digest("base64");
 }
 
 const MAX_FRAME = 64 * 1024 * 1024;
@@ -473,7 +469,7 @@ async function handleConnection(
 
     if (headers["upgrade"]?.toLowerCase() === "websocket") {
       const wsKey = headers["sec-websocket-key"] ?? "";
-      const accept = await wsAccept(wsKey);
+      const accept = wsAccept(wsKey);
       const resp = "HTTP/1.1 101 Switching Protocols\r\n" +
         "Upgrade: websocket\r\n" +
         "Connection: Upgrade\r\n" +

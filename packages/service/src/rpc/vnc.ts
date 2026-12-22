@@ -9,8 +9,7 @@
 // Page entry: /vnc/vnc_lite.html?path=vnc/ws  (same origin as the WS proxy).
 
 import { Elysia } from "elysia";
-import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { existsSync, statSync } from "node:fs";
 import { dirname, resolve, sep } from "node:path";
 import { log, NOVNC_STATIC_DIR, VNC_URL } from "@quark/config";
 import { vncWsHandlers } from "./ws.ts";
@@ -117,6 +116,16 @@ function noVncRoot(): NoVncRoot | null {
       `NOVNC_STATIC_DIR "${NOVNC_STATIC_DIR}" does not exist — using the bundled noVNC package`,
     );
   }
+  const bundledFallbacks = [
+    resolve(import.meta.dir, "../novnc"),
+    "/opt/quark-app/novnc",
+  ];
+  for (const dir of bundledFallbacks) {
+    if (existsSync(resolve(dir, "core/rfb.js"))) {
+      assetRoot = { dir, bundled: true };
+      return assetRoot;
+    }
+  }
   try {
     const entry = Bun.resolveSync("@novnc/novnc", import.meta.dir);
     assetRoot = { dir: dirname(dirname(entry)), bundled: true };
@@ -182,12 +191,16 @@ export const vncApp = new Elysia({ name: "vnc" })
       const filePath = assetPath(root.dir, normalized);
       if (!filePath) return new Response("not found", { status: 404 });
       try {
-        const data = new Uint8Array(await readFile(filePath));
+        if (!statSync(filePath).isFile()) {
+          return new Response("not found", { status: 404 });
+        }
+        const file = Bun.file(filePath);
         const ext = filePath.slice(filePath.lastIndexOf(".")).toLowerCase();
-        return new Response(data, {
+        return new Response(file, {
           status: 200,
           headers: {
             "content-type": MIME[ext] ?? "application/octet-stream",
+            "cache-control": "public, max-age=3600",
           },
         });
       } catch {

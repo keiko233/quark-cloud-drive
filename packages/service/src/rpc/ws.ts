@@ -2,15 +2,23 @@
 // (/devtools/ws/*). Per-connection state is keyed on the underlying
 // `Bun.ServerWebSocket` via a WeakMap so connections are collected immediately
 // once closed and frames bypass Elysia's JSON auto-serializer via `ws.raw.send`.
+//
+// The noVNC bridge uses Bun's native `Bun.connect` (uSockets) instead of
+// `node:net` so RFB framebuffer chunks forward directly without compatibility
+// stream wrapping or redundant Uint8Array copies.
 
-import { connect as netConnect, type Socket } from "node:net";
 import { CDP_PROXY_PORT, log, VNC_URL } from "@quark/config";
 import { vncProcessManager } from "./vnc-process.ts";
+
+interface VncTcpSocket {
+  write(data: Uint8Array): number;
+  end(): void;
+}
 
 interface VncState {
   hostname: string;
   port: number;
-  tcp: Socket | null;
+  tcp: VncTcpSocket | null;
   pending: Uint8Array[];
   releaseVnc: (() => void) | null;
   closed: boolean;
@@ -40,19 +48,9 @@ const devtoolsStates = new WeakMap<object, DevtoolsState>();
 const textEncoder = new TextEncoder();
 
 function toUint8(message: unknown): Uint8Array {
-  if (message instanceof Uint8Array) {
-    return new Uint8Array(
-      message.buffer,
-      message.byteOffset,
-      message.byteLength,
-    );
-  }
-  if (message instanceof ArrayBuffer) {
-    return new Uint8Array(message);
-  }
-  if (typeof message === "string") {
-    return textEncoder.encode(message);
-  }
+  if (message instanceof Uint8Array) return message;
+  if (message instanceof ArrayBuffer) return new Uint8Array(message);
+  if (typeof message === "string") return textEncoder.encode(message);
   return textEncoder.encode(JSON.stringify(message));
 }
 
@@ -72,10 +70,11 @@ function teardownVnc(state: VncState): void {
   state.closed = true;
   state.pending.length = 0;
   try {
-    state.tcp?.destroy();
+    state.tcp?.end();
   } catch {
     // already closed
   }
+  state.tcp = null;
   const release = state.releaseVnc;
   state.releaseVnc = null;
   release?.();
@@ -128,33 +127,59 @@ export const vncWsHandlers = {
         return;
       }
 
-      const socket = netConnect({ host: hostname, port });
-      socket.on("connect", () => {
+      try {
+        const socket = await Bun.connect({
+          hostname,
+          port,
+          socket: {
+            open(sock) {
+              if (state.closed) {
+                sock.end();
+                return;
+              }
+              state.tcp = sock;
+              for (const frame of state.pending) {
+                sock.write(frame);
+              }
+              state.pending.length = 0;
+            },
+            data(_sock, chunk) {
+              if (state.closed) return;
+              try {
+                ws.raw.send(chunk);
+              } catch {
+                closeAll();
+              }
+            },
+            error(_sock, error) {
+              log.error(`vnc proxy socket error: ${error}`);
+              closeAll();
+            },
+            close() {
+              closeAll();
+            },
+            end() {
+              closeAll();
+            },
+            connectError(_sock, error) {
+              log.error(`vnc proxy connect failed: ${error}`);
+              closeAll();
+            },
+          },
+        });
         if (state.closed) {
-          socket.destroy();
-          return;
+          socket.end();
+        } else if (!state.tcp) {
+          state.tcp = socket;
+          for (const frame of state.pending) {
+            socket.write(frame);
+          }
+          state.pending.length = 0;
         }
-        state.tcp = socket;
-        for (const frame of state.pending) {
-          socket.write(frame);
-        }
-        state.pending.length = 0;
-      });
-      socket.on("data", (chunk: Uint8Array) => {
-        if (state.closed) return;
-        try {
-          ws.raw.send(
-            new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength),
-          );
-        } catch {
-          closeAll();
-        }
-      });
-      socket.on("error", (error) => {
+      } catch (error) {
         log.error(`vnc proxy connect failed: ${error}`);
         closeAll();
-      });
-      socket.on("close", closeAll);
+      }
     })();
   },
 

@@ -17,6 +17,7 @@ import {
   getQuarkTransport,
   getRuntimeConfig,
   hasActiveDownloads,
+  kvStore,
   readLoginStateRaw,
 } from "@quark/drive";
 import { hasDriveRequests } from "../guard.ts";
@@ -291,7 +292,11 @@ export class Sleeper {
     // Requests may have arrived while persisting the status snapshot.
     if (decision.action !== "restore" && (hasDriveRequests() || getOperationQueue().status().total > 0)) return;
     if (decision.action === "minimize") await processManager.minimize();
-    if (decision.action === "stop") await processManager.stop();
+    if (decision.action === "stop") {
+      await processManager.stop();
+      kvStore.shrinkMemory();
+      Bun.gc(false);
+    }
     if (decision.action === "restore") await processManager.restore();
   }
 }

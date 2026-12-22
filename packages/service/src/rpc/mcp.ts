@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -75,7 +76,11 @@ const MCP_TOOL_DESCRIPTORS: readonly CachedMcpToolDescriptor[] = (() => {
   return descriptors;
 })();
 
-function createMcpServer(baseOrigin: string): McpServer {
+const requestOriginStorage = new AsyncLocalStorage<string>();
+const MAX_POOLED_MCP_SERVERS = 4;
+const mcpServerPool: McpServer[] = [];
+
+function createMcpServer(): McpServer {
   const mcp = new McpServer(
     { name: "quark-cloud-drive", version: "2.0.0" },
     { instructions },
@@ -94,6 +99,8 @@ function createMcpServer(baseOrigin: string): McpServer {
         { signal }: { signal: AbortSignal },
       ): Promise<CallToolResult> => {
         try {
+          const baseOrigin =
+            requestOriginStorage.getStore() ?? resolveRequestBaseOrigin();
           const result: unknown = await descriptor.invoke(args, {
             context: { baseOrigin },
             signal,
@@ -128,7 +135,11 @@ function createMcpServer(baseOrigin: string): McpServer {
   return mcp;
 }
 
-/** Stateless Streamable HTTP: Quark login belongs to the drive, not MCP. */
+/**
+ * Stateless Streamable HTTP: Quark login belongs to the drive, not MCP.
+ * Reuses a bounded pool of pre-registered McpServer instances so every tool
+ * call avoids re-registering all 13 Zod schemas from scratch.
+ */
 export async function handleMcpRequest(request: Request): Promise<Response> {
   if (request.method !== "POST") {
     return new Response(null, { status: 405, headers: { Allow: "POST" } });
@@ -137,11 +148,21 @@ export async function handleMcpRequest(request: Request): Promise<Response> {
   const transport = new WebStandardStreamableHTTPServerTransport({
     enableJsonResponse: true,
   });
-  const server = createMcpServer(baseOrigin);
-  await server.connect(transport);
+  const server = mcpServerPool.pop() ?? createMcpServer();
+  let reusable = false;
   try {
-    return await transport.handleRequest(request);
+    await server.connect(transport);
+    const response = await requestOriginStorage.run(baseOrigin, () =>
+      transport.handleRequest(request)
+    );
+    reusable = true;
+    return response;
   } finally {
-    await server.close();
+    await server.close().catch(() => {
+      reusable = false;
+    });
+    if (reusable && mcpServerPool.length < MAX_POOLED_MCP_SERVERS) {
+      mcpServerPool.push(server);
+    }
   }
 }

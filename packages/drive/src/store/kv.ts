@@ -36,8 +36,9 @@ export class KvStore {
     db.run("pragma journal_mode = wal");
     db.run("pragma synchronous = normal");
     db.run("pragma temp_store = memory");
-    // Cap SQLite page cache to ~2 MiB instead of unbounded growth.
+    // Cap SQLite page cache to ~2 MiB and disable mmap to keep container RSS tight.
     db.run("pragma cache_size = -2000");
+    db.run("pragma mmap_size = 0");
     // The table is deliberately NOT named `kv`: an install upgraded from the
     // Deno runtime keeps its old Deno KV file at the same path, and that file
     // already owns a `kv` table with an entirely different shape. A fresh name
@@ -55,6 +56,16 @@ export class KvStore {
     this.db = db;
     this.writesSinceMaintenance = 0;
     log.debug(`KV store opened at ${KV_PATH}`);
+  }
+
+  /** Release idle SQLite page-cache memory back to the OS allocator. */
+  shrinkMemory(): void {
+    if (!this.db) return;
+    try {
+      this.db.run("pragma shrink_memory");
+    } catch {
+      // ignore
+    }
   }
 
   close(): void {
@@ -82,15 +93,14 @@ export class KvStore {
        on conflict (ns, id) do update set ts = excluded.ts, value = excluded.value`,
     ).run(record.key, record.startedAt, JSON.stringify(record));
 
-    // Keep the store bounded: drop everything older than 30 days.
-    const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
-    db.query<never, [number]>(
-      "delete from app_kv where ns = 'tasks' and ts < ?",
-    ).run(cutoff);
-
     this.writesSinceMaintenance += 1;
     if (this.writesSinceMaintenance >= MAINTENANCE_WRITE_INTERVAL) {
       this.writesSinceMaintenance = 0;
+      // Amortize 30-day expiry, row cap, WAL checkpoint, and page cache shrink.
+      const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+      db.query<never, [number]>(
+        "delete from app_kv where ns = 'tasks' and ts < ?",
+      ).run(cutoff);
       db.query<never, [number]>(
         `delete from app_kv
          where ns = 'tasks'
@@ -102,6 +112,7 @@ export class KvStore {
            )`,
       ).run(MAX_STORED_TASKS);
       db.run("pragma wal_checkpoint(PASSIVE)");
+      db.run("pragma shrink_memory");
     }
   }
 

@@ -21,7 +21,7 @@ services:
       QUARK_DOWNLOAD_DIRS: "${QUARK_DOWNLOAD_DIRS:-}"
       CDP_PROXY_PORT: "9223"
       QUARK_AUTOSTART: "${QUARK_AUTOSTART:-true}"
-      BUN_JSC_FORCE_RAM_SIZE: "${BUN_JSC_FORCE_RAM_SIZE:-268435456}"
+      BUN_JSC_FORCE_RAM_SIZE: "${BUN_JSC_FORCE_RAM_SIZE:-100663296}"
 
       # Spawn x11vnc lazily only when a browser connects to `/vnc`.
       VNC_ONDEMAND: "${VNC_ONDEMAND:-true}"

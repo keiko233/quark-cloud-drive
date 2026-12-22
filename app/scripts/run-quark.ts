@@ -671,12 +671,17 @@ async function main(): Promise<void> {
     ]);
   }
 
+  process.env.NODE_ENV = process.env.NODE_ENV || "production";
   process.env.BUN_JSC_forceRAMSize = process.env.BUN_JSC_FORCE_RAM_SIZE ||
-    "268435456";
+    "100663296";
+  const bundledEntry = join(REPO_ROOT, "dist/main.js");
+  const entrypoint = existsSync(bundledEntry)
+    ? bundledEntry
+    : join(REPO_ROOT, "app/src/main.ts");
   execReplace(process.execPath, [
     "--smol",
     "run",
-    join(REPO_ROOT, "app/src/main.ts"),
+    entrypoint,
   ]);
 }
 

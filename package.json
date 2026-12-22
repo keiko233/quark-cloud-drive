@@ -1,11 +1,11 @@
 {
   "name": "quark-cloud-drive",
-  "description": "Self-hosted Quark Cloud Drive (夸克网盘) in Docker with a REST/OpenAPI API and MCP server for automation and AI assistants.",
+  "description": "Self-hosted Quark Cloud Drive (\u5938\u514b\u7f51\u76d8) in Docker with a REST/OpenAPI API and MCP server for automation and AI assistants.",
   "keywords": [
     "quark",
     "quark-cloud-drive",
     "quarkpan",
-    "夸克网盘",
+    "\u5938\u514b\u7f51\u76d8",
     "cloud-drive",
     "docker",
     "self-hosted",
@@ -35,7 +35,8 @@
     "test:e2e": "QUARK_E2E=1 bun test packages/drive/src/actions/*.e2e.test.ts",
     "download-debs": "bun run app/scripts/download-debs.ts",
     "prepare-wineprefix": "bun run app/scripts/prepare-wineprefix.ts",
-    "check": "tsc --noEmit"
+    "check": "tsc --noEmit",
+    "build": "bun build ./app/src/main.ts --target=bun --minify --outfile=./dist/main.js"
   },
   "devDependencies": {
     "@types/bun": "^1.3.0",

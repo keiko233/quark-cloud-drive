@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# app — single multi-stage image for Quark Cloud Drive + Bun API/MCP runtime.
+# app — single multi-stage image for Quark Cloud Drive + Bun/Elysia API/MCP runtime.
 #
 # Built directly on 64-bit `debian:bookworm-slim` instead of `scottyhardy/docker-wine`:
 #   - Drops Wine 11 (`winehq-stable`), 32-bit i386 multiarch libraries, Mono/Gecko,
@@ -8,10 +8,13 @@
 #     requiring only minimal 64-bit X11/GStreamer/TLS shared libraries.
 #   - Deduplicates `/opt/spark-bottle` and slims/patches `resources/app.asar` in
 #     an isolated extractor stage so `p7zip-full` never enters the runtime image.
+#   - Bundles the Elysia/Bun runtime into a single minified JS entrypoint (`dist/main.js`)
+#     in an isolated `app-builder` stage so production omits `node_modules` and runtime
+#     TypeScript transpilation, keeping only `@novnc/novnc` static assets.
 #   - Pass `--build-arg ENABLE_HW_GPU=1` to include Xorg + Mesa/VAAPI drivers for
 #     optional `QUARK_DISPLAY=xorg` hardware DRI3 rendering.
 
-FROM docker.io/oven/bun:1.4.3 AS bun
+FROM docker.io/oven/bun:1.4.5 AS bun
 
 FROM docker.io/library/debian:bookworm-slim AS spark-extractor
 
@@ -38,6 +41,30 @@ RUN --mount=type=bind,source=app/.deb-cache/deepin-wine8.deb,target=/tmp/deepin-
     ln -sfn / /opt/spark-bottle/dosdevices/z: && \
     /usr/local/bin/bun run /tmp/optimize-spark-bottle.ts /opt/spark-bottle /opt/deepin-wine8-stable && \
     rm -rf /tmp/deepin-deb /tmp/quark-spark /tmp/optimize-spark-bottle.ts
+
+# Isolated Bun bundler stage: installs production deps, compiles a single
+# minified runtime bundle, and extracts only the static noVNC client assets.
+FROM bun AS app-builder
+
+WORKDIR /build
+
+COPY ./package.json ./bun.lock /build/
+COPY ./app/package.json /build/app/package.json
+COPY ./packages/config/package.json /build/packages/config/package.json
+COPY ./packages/contract/package.json /build/packages/contract/package.json
+COPY ./packages/drive/package.json /build/packages/drive/package.json
+COPY ./packages/manager/package.json /build/packages/manager/package.json
+COPY ./packages/service/package.json /build/packages/service/package.json
+RUN bun install --frozen-lockfile --production
+
+COPY ./tsconfig.json /build/tsconfig.json
+COPY ./app/src /build/app/src
+COPY ./packages /build/packages
+
+RUN bun build ./app/src/main.ts --target=bun --minify --outfile=/out/dist/main.js && \
+    mkdir -p /out/novnc && \
+    NOVNC_DIR=$(bun -e 'import { dirname } from "node:path"; console.log(dirname(dirname(Bun.resolveSync("@novnc/novnc", "/build/packages/service/src"))));') && \
+    cp -r "$NOVNC_DIR/core" "$NOVNC_DIR/vendor" /out/novnc/
 
 FROM docker.io/library/debian:bookworm-slim AS base
 
@@ -141,6 +168,8 @@ CMD rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 && \
 
 FROM base AS runtime
 
+ENV NODE_ENV=production
+
 COPY --from=spark-extractor --chown=wineuser:wineuser /opt/spark-bottle /opt/spark-bottle
 
 COPY ./app/scripts/run-quark.ts /opt/quark-app/app/scripts/run-quark.ts
@@ -150,23 +179,12 @@ COPY ./app/scripts/lib/process.ts /opt/quark-app/app/scripts/lib/process.ts
 
 WORKDIR /opt/quark-app
 
-# Workspace manifests first so dependency layers cache independently of source edits.
-COPY ./package.json ./bun.lock /opt/quark-app/
-COPY ./app/package.json /opt/quark-app/app/package.json
-COPY ./packages/config/package.json /opt/quark-app/packages/config/package.json
-COPY ./packages/contract/package.json /opt/quark-app/packages/contract/package.json
-COPY ./packages/drive/package.json /opt/quark-app/packages/drive/package.json
-COPY ./packages/manager/package.json /opt/quark-app/packages/manager/package.json
-COPY ./packages/service/package.json /opt/quark-app/packages/service/package.json
-RUN bun install --frozen-lockfile --production && \
-    rm -rf /root/.bun/install/cache
+# Production ships only the pre-bundled minified entrypoint and noVNC static
+# assets — no `node_modules` and no runtime TypeScript transpilation.
+COPY --from=app-builder /out/dist /opt/quark-app/dist
+COPY --from=app-builder /out/novnc /opt/quark-app/novnc
 
-# Copy only runtime sources (omits build-time scripts, tests, and dev installer fetchers).
-COPY ./app/src /opt/quark-app/app/src
-COPY ./packages /opt/quark-app/packages
-
-RUN find /opt/quark-app/packages -name '*.test.ts' -delete && \
-    chmod +x /opt/quark-app/app/scripts/run-quark.ts /opt/quark-app/app/scripts/launch-quark.ts
+RUN chmod +x /opt/quark-app/app/scripts/run-quark.ts /opt/quark-app/app/scripts/launch-quark.ts
 
 USER root
 
@@ -175,10 +193,22 @@ EXPOSE 3000 9223
 ENTRYPOINT ["/usr/local/bin/bun", "run", "/opt/quark-app/app/scripts/run-quark.ts"]
 
 FROM runtime AS dev
+
+ENV NODE_ENV=development \
+    QUARK_DEV=1
+
+COPY ./package.json ./bun.lock ./tsconfig.json /opt/quark-app/
+COPY ./app/package.json /opt/quark-app/app/package.json
+COPY ./packages/config/package.json /opt/quark-app/packages/config/package.json
+COPY ./packages/contract/package.json /opt/quark-app/packages/contract/package.json
+COPY ./packages/drive/package.json /opt/quark-app/packages/drive/package.json
+COPY ./packages/manager/package.json /opt/quark-app/packages/manager/package.json
+COPY ./packages/service/package.json /opt/quark-app/packages/service/package.json
 COPY ./app/scripts/dev-entrypoint.ts /opt/quark-app/app/scripts/dev-entrypoint.ts
+COPY ./app/src /opt/quark-app/app/src
+COPY ./packages /opt/quark-app/packages
 RUN chmod +x /opt/quark-app/app/scripts/dev-entrypoint.ts && \
     bun install --frozen-lockfile && \
     rm -rf /root/.bun/install/cache
-ENV QUARK_DEV=1
 
 FROM runtime AS production

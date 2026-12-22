@@ -174,14 +174,14 @@ test("local download and streaming link schemas round-trip", () => {
 
 test("ServerStatusSchema round-trips", () => {
   const value = ServerStatusSchema.parse({
-    state: "running_visible",
+    state: "running",
     pid: 1234,
     alive: true,
     startedAt: 1700000000000,
     cdpActivityAt: 1700000001000,
-    counts: { start: 1, stop: 0, minimize: 0 },
+    counts: { start: 1, stop: 0 },
   });
-  assertEquals(value.state, "running_visible");
+  assertEquals(value.state, "running");
   assertEquals(value.counts.start, 1);
 });
 

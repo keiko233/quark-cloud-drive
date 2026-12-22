@@ -5,17 +5,14 @@ import { z } from "zod";
 export const ProcessStateSchema = z.enum([
   "stopped",
   "starting",
-  "running_visible",
-  "running_minimized",
+  "running",
 ]).describe(
-  "Process state of Quark as tracked by @quark/manager: `stopped`, `starting`, " +
-    "`running_visible`, or `running_minimized`.",
+  "Process state of Quark as tracked by @quark/manager: `stopped`, `starting`, or `running`.",
 );
 
 export const ProcessCountsSchema = z.object({
   start: z.number().int().nonnegative(),
   stop: z.number().int().nonnegative(),
-  minimize: z.number().int().nonnegative(),
 }).describe("Cumulative lifecycle operation counters.");
 
 export const ServerStatusSchema = z.object({
@@ -505,7 +502,6 @@ export const RuntimeConfigSchema = z.object({
   checkIntervalMs: z.number().int().min(1_000).max(3_600_000),
   taskProbeIntervalMs: z.number().int().min(5_000).max(3_600_000),
   activityWindowMs: z.number().int().min(1_000).max(3_600_000),
-  minimizeAfterMs: z.number().int().nonnegative().max(86_400_000),
   stopAfterMs: z.number().int().nonnegative().max(7 * 86_400_000),
   stopWhenLoggedOut: z.boolean(),
   stopWhenUnhealthy: z.boolean(),
@@ -568,7 +564,7 @@ export const ClientEventSchema = z.union([
   }),
   z.object({
     type: z.literal("monitor"),
-    decision: z.enum(["minimize", "stop", "restore"]),
+    decision: z.enum(["stop"]),
     reason: z.string(),
   }),
   z.object({

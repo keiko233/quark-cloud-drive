@@ -252,7 +252,6 @@ function resolveLaunchScript(): string {
 
 export const LAUNCH_SCRIPT = resolveLaunchScript();
 
-export const QUARK_WINDOW_TITLE = env["QUARK_WINDOW_TITLE"] ?? "夸克网盘";
 export const QUARK_PROCESS_PATTERNS = (env["QUARK_PROCESS_PATTERNS"] ?? "")
   .split(",")
   .map((s) => s.trim())
@@ -260,10 +259,6 @@ export const QUARK_PROCESS_PATTERNS = (env["QUARK_PROCESS_PATTERNS"] ?? "")
 
 // ── Idle policy (owned by the service, executed by the manager) ─────────────
 
-export const IDLE_MINIMIZE_AFTER_MS = envInt(
-  "CLIENT_IDLE_MINIMIZE_AFTER_MS",
-  120_000,
-);
 export const IDLE_STOP_AFTER_MS = envInt(
   "CLIENT_IDLE_STOP_AFTER_MS",
   300_000,

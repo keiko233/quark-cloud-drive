@@ -31,8 +31,7 @@ export function scoreRuntimeStatus(
 ): { health: RuntimeHealth; healthScore: number } {
   // A deliberately explainable score: process 50, authentication 30, queue
   // pressure 20. It describes readiness for API work, not host CPU usage.
-  let score = process.state === "running_visible" ||
-      process.state === "running_minimized"
+  let score = process.state === "running"
     ? 50
     : process.state === "starting"
     ? 20

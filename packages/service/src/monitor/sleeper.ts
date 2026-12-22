@@ -24,7 +24,6 @@ import { hasDriveRequests } from "../guard.ts";
 import { makeRuntimeStatus, saveRuntimeStatus } from "./status.ts";
 
 export interface IdleConfig {
-  minimizeAfterMs: number;
   stopAfterMs: number;
   checkIntervalMs: number;
   activityWindowMs: number;
@@ -36,9 +35,7 @@ export interface IdleConfig {
 
 export type IdleDecision =
   | { action: "none" }
-  | { action: "minimize"; reason: string }
-  | { action: "stop"; reason: string }
-  | { action: "restore"; reason: string };
+  | { action: "stop"; reason: string };
 
 interface SleeperEvents {
   decision: IdleDecision & { at: number };
@@ -50,28 +47,14 @@ export function decideIdleAction(
   state: ProcessState,
   busy: boolean,
   idleForMs: number,
-  config: Pick<IdleConfig, "minimizeAfterMs" | "stopAfterMs">,
+  config: Pick<IdleConfig, "stopAfterMs">,
 ): IdleDecision {
-  if (busy) {
-    if (state === "running_minimized") {
-      return { action: "restore", reason: "activity while minimized" };
-    }
-    return { action: "none" };
-  }
+  if (busy) return { action: "none" };
   if (
-    (state === "running_minimized" || state === "running_visible") && config.stopAfterMs > 0 &&
+    state === "running" && config.stopAfterMs > 0 &&
     idleForMs >= config.stopAfterMs
   ) {
     return { action: "stop", reason: `idle ${idleForMs}ms ≥ stopAfterMs` };
-  }
-  if (
-    state === "running_visible" && config.minimizeAfterMs > 0 &&
-    idleForMs >= config.minimizeAfterMs
-  ) {
-    return {
-      action: "minimize",
-      reason: `idle ${idleForMs}ms ≥ minimizeAfterMs`,
-    };
   }
   return { action: "none" };
 }
@@ -114,7 +97,6 @@ export class Sleeper {
       checkIntervalMs: this.fixedConfig.checkIntervalMs,
       taskProbeIntervalMs: this.fixedConfig.taskProbeIntervalMs ?? 5 * 60_000,
       activityWindowMs: this.fixedConfig.activityWindowMs,
-      minimizeAfterMs: this.fixedConfig.minimizeAfterMs,
       stopAfterMs: this.fixedConfig.stopAfterMs,
       stopWhenLoggedOut: this.fixedConfig.stopWhenLoggedOut ?? false,
       stopWhenUnhealthy: this.fixedConfig.stopWhenUnhealthy ?? false,
@@ -135,7 +117,7 @@ export class Sleeper {
       alive: false,
       startedAt: null,
       cdpActivityAt: null,
-      counts: { start: 0, stop: 0, minimize: 0 },
+      counts: { start: 0, stop: 0 },
     };
     this.lastError = result.error;
 
@@ -270,7 +252,7 @@ export class Sleeper {
       );
     }
     if (decision.action === "none") return;
-    if (decision.action !== "restore" && (hasDriveRequests() || getOperationQueue().status().total > 0)) return;
+    if (hasDriveRequests() || getOperationQueue().status().total > 0) return;
 
     this.lastDecision = decision.action;
     this.lastReason = decision.reason;
@@ -290,13 +272,11 @@ export class Sleeper {
     log.info(`sleeper: ${decision.action} (${decision.reason})`);
     this.events.publish("decision", { ...decision, at: Date.now() });
     // Requests may have arrived while persisting the status snapshot.
-    if (decision.action !== "restore" && (hasDriveRequests() || getOperationQueue().status().total > 0)) return;
-    if (decision.action === "minimize") await processManager.minimize();
+    if (hasDriveRequests() || getOperationQueue().status().total > 0) return;
     if (decision.action === "stop") {
       await processManager.stop();
       kvStore.shrinkMemory();
       Bun.gc(false);
     }
-    if (decision.action === "restore") await processManager.restore();
   }
 }

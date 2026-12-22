@@ -39,7 +39,7 @@ test("ProcessManager starts in stopped state with zero counters", async () => {
   const status = await pm.status();
   assertEquals(status.state, "stopped");
   assertEquals(status.alive, false);
-  assertEquals(status.counts, { start: 0, stop: 0, minimize: 0 });
+  assertEquals(status.counts, { start: 0, stop: 0 });
   assertEquals(status.startedAt, null);
   assertEquals(status.cdpActivityAt, null);
 });
@@ -65,7 +65,7 @@ test("events delivers published process transitions", () => {
   );
 
   // Drive the publisher through the manager's public surface: markActivity
-  // publishes an activity event, and minimize/restore publish process events.
+  // publishes an activity event.
   pm.markActivity();
   assertEquals(activitySeen.length, 1);
 
@@ -89,27 +89,3 @@ function assertBetween(value: number, lo: number, hi: number): void {
     throw new Error(`expected ${value} to be between ${lo} and ${hi}`);
   }
 }
-
-test("minimize throws when Quark is not running", async () => {
-  const pm = new ProcessManager();
-  await pm.minimize().then(
-    () => {
-      throw new Error("expected minimize to reject");
-    },
-    (e: unknown) => {
-      assertEquals((e as Error).message, "Quark is not running");
-    },
-  );
-});
-
-test("restore throws when Quark is not running", async () => {
-  const pm = new ProcessManager();
-  await pm.restore().then(
-    () => {
-      throw new Error("expected restore to reject");
-    },
-    (e: unknown) => {
-      assertEquals((e as Error).message, "Quark is not running");
-    },
-  );
-});

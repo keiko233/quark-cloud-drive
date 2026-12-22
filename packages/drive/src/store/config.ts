@@ -5,7 +5,6 @@ import {
 } from "@quark/contract/schemas";
 import {
   IDLE_CHECK_INTERVAL_MS,
-  IDLE_MINIMIZE_AFTER_MS,
   IDLE_STOP_AFTER_MS,
   log,
 } from "@quark/config";
@@ -42,9 +41,6 @@ export function readEnvRuntimeConfigOverrides(
   const checkIntervalMs = parseEnvInt(env["CLIENT_IDLE_CHECK_INTERVAL_MS"]);
   if (checkIntervalMs !== undefined) patch.checkIntervalMs = checkIntervalMs;
 
-  const minimizeAfterMs = parseEnvInt(env["CLIENT_IDLE_MINIMIZE_AFTER_MS"]);
-  if (minimizeAfterMs !== undefined) patch.minimizeAfterMs = minimizeAfterMs;
-
   const stopAfterMs = parseEnvInt(env["CLIENT_IDLE_STOP_AFTER_MS"]);
   if (stopAfterMs !== undefined) patch.stopAfterMs = stopAfterMs;
 
@@ -66,7 +62,6 @@ export const DEFAULT_RUNTIME_CONFIG: RuntimeConfig = {
   checkIntervalMs: IDLE_CHECK_INTERVAL_MS,
   taskProbeIntervalMs: 5 * 60_000,
   activityWindowMs: 30_000,
-  minimizeAfterMs: IDLE_MINIMIZE_AFTER_MS,
   stopAfterMs: IDLE_STOP_AFTER_MS,
   stopWhenLoggedOut: parseEnvBool(process.env["CLIENT_STOP_WHEN_LOGGED_OUT"]) ??
     false,
@@ -86,7 +81,6 @@ function configsEqual(a: RuntimeConfig, b: RuntimeConfig): boolean {
     a.checkIntervalMs === b.checkIntervalMs &&
     a.taskProbeIntervalMs === b.taskProbeIntervalMs &&
     a.activityWindowMs === b.activityWindowMs &&
-    a.minimizeAfterMs === b.minimizeAfterMs &&
     a.stopAfterMs === b.stopAfterMs &&
     a.stopWhenLoggedOut === b.stopWhenLoggedOut &&
     a.stopWhenUnhealthy === b.stopWhenUnhealthy;

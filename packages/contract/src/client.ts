@@ -302,7 +302,7 @@ export const clientContract = {
       method: "POST",
       path: "/manager/start",
       description: [
-        "Start Quark (or restore it from minimized). Idempotent — safe to",
+        "Start Quark. Idempotent — safe to",
         "call when already running. Returns the current launch state.",
       ].join("\n"),
       output: ServerStatusSchema,
@@ -319,23 +319,6 @@ export const clientContract = {
       method: "POST",
       path: "/manager/restart",
       description: "Stop then start. Useful after settings changes.",
-      output: ServerStatusSchema,
-    },
-
-    minimize: {
-      method: "POST",
-      path: "/manager/minimize",
-      description: [
-        "Minimize the Quark window (X unmap) — keeps the process alive but",
-        "lets Chromium throttle to free CPU.",
-      ].join("\n"),
-      output: ServerStatusSchema,
-    },
-
-    restore: {
-      method: "POST",
-      path: "/manager/restore",
-      description: "Restore the minimized Quark window (X map).",
       output: ServerStatusSchema,
     },
 

@@ -125,7 +125,6 @@ RUN apt-get update && \
         procps \
         x11vnc \
         xauth \
-        xdotool \
         xvfb \
         $_hw_gpu_pkgs && \
     sed -i 's/^# *\(zh_CN\.UTF-8 UTF-8\)/\1/' /etc/locale.gen && \
@@ -150,7 +149,7 @@ FROM base AS install-debug
 
 ENV WINEPREFIX=/opt/wineprefix
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends zstd && \
+    apt-get install -y --no-install-recommends xdotool zstd && \
     rm -rf /var/lib/apt/lists/* && \
     mkdir -p /opt/wineprefix && \
     chown wineuser:wineuser /opt/wineprefix

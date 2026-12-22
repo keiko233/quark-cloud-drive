@@ -1,9 +1,9 @@
 // ProcessManager — the thin process abstraction for @quark/manager.
 //
-// Owns ONLY process lifecycle + window state. All idle/sleep policy lives in
-// @quark/service; this module deliberately has no CPU sampling, no idle timer,
-// no two-stage minimize/stop decisions, and no "re-adoption" heuristics beyond
-// what's needed to stay authoritative about liveness.
+// Owns ONLY process lifecycle. All idle/sleep policy lives in @quark/service;
+// this module deliberately has no CPU sampling, no idle timer, and no
+// "re-adoption" heuristics beyond what's needed to stay authoritative about
+// liveness.
 //
 // Liveness is TCP-probe of the CDP port — the only signal that survives the
 // spark runtime where the `wine start.exe /Unix LNK` launcher exits early
@@ -18,7 +18,6 @@ import {
   LAUNCH_SCRIPT,
   log,
   QUARK_CDP_PORT,
-  QUARK_WINDOW_TITLE,
   WINE_USER,
   WINESERVER_BIN,
 } from "@quark/config";
@@ -87,7 +86,7 @@ export class ProcessManager {
   private startedAt: number | null = null;
   private lastCdpActivity: number | null = null;
   private lastLaunchAt: number | null = null;
-  private counts = { start: 0, stop: 0, minimize: 0 };
+  private counts = { start: 0, stop: 0 };
 
   private readonly patterns: string[];
 
@@ -168,29 +167,13 @@ export class ProcessManager {
     });
   }
 
-  minimize(): Promise<ServerStatus> {
-    return this.serialize(() => this.minimizeWindow());
-  }
-
-  restore(): Promise<ServerStatus> {
-    return this.serialize(() => this.restoreWindow());
-  }
-
   private async startProcess(): Promise<ServerStatus> {
     if (await this.isProcAlive()) {
-      // If Chromium is serving but we think we're minimized, restore the
-      // window (idempotent). Otherwise no-op.
       if (this.state === "starting" && !(await this.chromiumListening())) {
         return this.status();
       }
-      if (this.state === "running_minimized") {
-        try {
-          await this.restoreWindow();
-        } catch (e) {
-          log.warn(`start: restore of minimized window failed: ${e}`);
-        }
-      } else if (this.state !== "running_visible") {
-        this.setState("running_visible");
+      if (this.state !== "running") {
+        this.setState("running");
       }
       return this.status();
     }
@@ -212,9 +195,7 @@ export class ProcessManager {
         `start: launch ${Date.now() - this.lastLaunchAt}ms ago still within ` +
           "grace window — not relaunching",
       );
-      if (
-        this.state !== "running_visible" && this.state !== "running_minimized"
-      ) {
+      if (this.state !== "running") {
         this.setState("starting");
       }
       return this.status();
@@ -314,51 +295,6 @@ export class ProcessManager {
     return this.status();
   }
 
-  // ── window state ───────────────────────────────────────────────────────────
-
-  private async minimizeWindow(): Promise<ServerStatus> {
-    if (this.state === "running_minimized") return this.status();
-    if (!(await this.isProcAlive())) {
-      throw new Error("Quark is not running");
-    }
-    const wids = await this.findQuarkWindows();
-    if (wids.length === 0) {
-      throw new Error(
-        `Quark window not found (title '${QUARK_WINDOW_TITLE}' missing). ` +
-          "Refusing to fall back to a broad Wine-class match that would also " +
-          "minimize IME / tray / dialog windows.",
-      );
-    }
-    for (const wid of wids) {
-      await run(["xdotool", "windowunmap", wid]).catch((e) =>
-        log.warn(`windowunmap ${wid} failed: ${e}`)
-      );
-    }
-    this.counts.minimize++;
-    this.setState("running_minimized");
-    return this.status();
-  }
-
-  private async restoreWindow(): Promise<ServerStatus> {
-    if (this.state === "running_visible") return this.status();
-    if (!(await this.isProcAlive())) {
-      throw new Error("Quark is not running");
-    }
-    const wids = await this.findQuarkWindows();
-    if (wids.length === 0) {
-      throw new Error(
-        `Quark window not found (title '${QUARK_WINDOW_TITLE}' missing)`,
-      );
-    }
-    for (const wid of wids) {
-      await run(["xdotool", "windowmap", wid]).catch((e) =>
-        log.warn(`windowmap ${wid} failed: ${e}`)
-      );
-    }
-    this.setState("running_visible");
-    return this.status();
-  }
-
   async status(): Promise<ServerStatus> {
     // `alive` is the externally useful readiness signal, not merely the
     // launcher PID. The launcher may remain alive (or may have exited early)
@@ -368,15 +304,15 @@ export class ProcessManager {
     // liveness signal (but don't rewrite internal state from a mere /status
     // call — leave the write to the lifecycle methods / idle client).
     let reported: ProcessState = this.state;
-    if (alive && this.state === "stopped") reported = "running_visible";
+    if (alive && this.state === "stopped") reported = "running";
     else if (
       alive && this.state === "starting"
     ) {
       // The launcher can exit before Chromium is ready. Promote the explicit
       // startup phase once CDP is accepting connections so callers can safely
       // distinguish a booting instance from a usable one.
-      this.setState("running_visible");
-      reported = "running_visible";
+      this.setState("running");
+      reported = "running";
     } else if (
       !alive && this.lastLaunchAt !== null &&
       Date.now() - this.lastLaunchAt < START_GRACE_MS
@@ -457,15 +393,6 @@ export class ProcessManager {
         `launch script exited with code ${code}${detail ? `: ${detail}` : ""}`,
       );
     }).catch(() => {});
-  }
-
-  private async findQuarkWindows(): Promise<string[]> {
-    const r = await run(["xdotool", "search", "--name", QUARK_WINDOW_TITLE]);
-    if (!r.ok) {
-      log.warn(`xdotool search failed: ${r.stderr}`);
-      return [];
-    }
-    return r.stdout.split(/\s+/).filter(Boolean);
   }
 
   private async listMatchingPids(): Promise<number[]> {

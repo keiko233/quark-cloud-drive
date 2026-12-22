@@ -607,30 +607,6 @@ export const apiRoutes = new Elysia({ name: "quark-api" })
     },
   )
 
-  .post(
-    clientContract.manager.minimize.path,
-    () => runProcedure(() => processManager.minimize()),
-    {
-      response: clientContract.manager.minimize.output,
-      detail: {
-        tags: ["Manager"],
-        description: clientContract.manager.minimize.description,
-      },
-    },
-  )
-
-  .post(
-    clientContract.manager.restore.path,
-    () => runProcedure(() => processManager.restore()),
-    {
-      response: clientContract.manager.restore.output,
-      detail: {
-        tags: ["Manager"],
-        description: clientContract.manager.restore.description,
-      },
-    },
-  )
-
   .get(
     clientContract.manager.events.path,
     async function* ({ request }) {

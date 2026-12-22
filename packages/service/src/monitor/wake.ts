@@ -1,5 +1,5 @@
 // Wake/sleep decisions for Quark. The client owns idle policy — the server
-// only executes start/stop/minimize/restore.
+// only executes start/stop.
 
 import {
   CDP_READY_POLL_MS,

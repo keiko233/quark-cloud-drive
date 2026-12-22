@@ -1,4 +1,18 @@
 export { startDownload } from "./start-download.ts";
+export {
+  captureQuarkDownloadAuth,
+  clearDownloadTargetCache,
+  getCachedDownloadTarget,
+  prepareDownloadLink,
+  resolveStreamDownloadTarget,
+  setCachedDownloadTarget,
+} from "./download-links.ts";
+export type {
+  CachedDownloadTarget,
+  CreateDownloadLinkInput,
+  PreparedDownloadLink,
+  ResolveStreamTargetOptions,
+} from "./download-links.ts";
 export { listDownloads, hasActiveDownloads, controlDownloads } from "./downloads.ts";
 export { getFile } from "./get-file.ts";
 export { saveShare, getShareImport } from "./share-imports.ts";

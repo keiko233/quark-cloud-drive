@@ -1,10 +1,16 @@
 /** Quark drive capabilities: JSON API operations and native local transfers. */
 export {
+  captureQuarkDownloadAuth,
+  clearDownloadTargetCache,
+  getCachedDownloadTarget,
   listDownloads,
   hasActiveDownloads,
   getFile,
   fetchQuarkTaskCounts,
+  prepareDownloadLink,
+  resolveStreamDownloadTarget,
   saveShare,
+  setCachedDownloadTarget,
   getShareImport,
   listFiles,
   loginStatus,
@@ -15,6 +21,24 @@ export {
   controlCloudTasks,
   getAccount,
 } from "./actions/index.ts";
+export type {
+  CachedDownloadTarget,
+  CreateDownloadLinkInput,
+  PreparedDownloadLink,
+  ResolveStreamTargetOptions,
+} from "./actions/index.ts";
+export {
+  buildDownloadCapabilityPath,
+  buildRfc6266ContentDisposition,
+  getDownloadLinkSecret,
+  sanitizeDownloadPathName,
+  signDownloadToken,
+  verifyDownloadToken,
+} from "./stream/download-token.ts";
+export type {
+  DownloadLinkDisposition,
+  DownloadTokenClaims,
+} from "./stream/download-token.ts";
 export {
   isQuarkInputError,
   QuarkInputError,
@@ -29,6 +53,7 @@ export { connectOverCdp } from "./browser/cdp-client.ts";
 export type {
   CdpBrowser,
   CdpBrowserContext,
+  CdpCookie,
   CdpMouse,
   CdpPage,
   CdpValueHandle,

@@ -14,6 +14,16 @@ export interface CdpMouse {
   click(x: number, y: number): Promise<void>;
 }
 
+export interface CdpCookie {
+  name: string;
+  value: string;
+  domain: string;
+  path: string;
+  expires: number;
+  httpOnly?: boolean;
+  secure?: boolean;
+}
+
 export interface CdpPage {
   url(): string;
   evaluate<R>(pageFunction: (() => R | Promise<R>) | string): Promise<Awaited<R>>;
@@ -21,6 +31,7 @@ export interface CdpPage {
     pageFunction: (arg: Arg) => R | Promise<R>,
     arg: Arg,
   ): Promise<Awaited<R>>;
+  getCookies?(urls?: readonly string[]): Promise<CdpCookie[]>;
   waitForLoadState(
     state?: "domcontentloaded" | "load",
     options?: { timeout?: number },
@@ -231,6 +242,16 @@ class LiveCdpPage implements CdpPage {
       throw new Error(formatEvaluationError(response.exceptionDetails));
     }
     return response.result?.value;
+  }
+
+  async getCookies(urls?: readonly string[]): Promise<CdpCookie[]> {
+    const sid = await this.ensureSession();
+    const response = await this.client.send<{ cookies?: CdpCookie[] }>(
+      "Network.getCookies",
+      urls && urls.length > 0 ? { urls } : {},
+      sid,
+    );
+    return Array.isArray(response.cookies) ? response.cookies : [];
   }
 
   async waitForLoadState(

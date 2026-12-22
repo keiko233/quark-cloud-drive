@@ -12,6 +12,7 @@ interface MockCdpCommand {
 function startMockCdpServer() {
   const methodsSeen: string[] = [];
   const closedTargets: string[] = [];
+  let lastCookieUrls: unknown = null;
   const targets = [
     {
       targetId: "t-home",
@@ -83,6 +84,25 @@ function startMockCdpServer() {
             }));
             return;
           }
+          case "Network.getCookies":
+            lastCookieUrls = cmd.params?.urls ?? null;
+            ws.send(JSON.stringify({
+              id: cmd.id,
+              result: {
+                cookies: [
+                  {
+                    name: "__puus",
+                    value: "puus-secret",
+                    domain: ".quark.cn",
+                    path: "/",
+                    expires: 1_900_000_000,
+                    httpOnly: true,
+                    secure: true,
+                  },
+                ],
+              },
+            }));
+            return;
           case "Page.bringToFront":
           case "Input.dispatchMouseEvent":
             ws.send(JSON.stringify({ id: cmd.id, result: {} }));
@@ -131,6 +151,7 @@ function startMockCdpServer() {
     url: `http://127.0.0.1:${server.port}`,
     methodsSeen,
     closedTargets,
+    getLastCookieUrls: () => lastCookieUrls,
     emitEvent(method: string, params: Record<string, unknown>, sessionId?: string) {
       activeSocket?.send(JSON.stringify(
         sessionId ? { method, params, sessionId } : { method, params },
@@ -168,6 +189,13 @@ test("connectOverCdp discovers page targets lazily without enabling heavy domain
       { a: 19, b: 23 },
     );
     assertEquals(sum, 42);
+
+    const cookies = await home.getCookies!(["https://pan.quark.cn/"]);
+    assertEquals(cookies.length, 1);
+    assertEquals(cookies[0]?.name, "__puus");
+    assertEquals(cookies[0]?.httpOnly, true);
+    assertEquals(mock.getLastCookieUrls(), ["https://pan.quark.cn/"]);
+    assertEquals(mock.methodsSeen.includes("Network.enable"), false);
 
     await assert.rejects(
       home.evaluate(() => {

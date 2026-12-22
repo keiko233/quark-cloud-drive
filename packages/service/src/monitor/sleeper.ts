@@ -8,7 +8,7 @@ import type {
   RuntimeStatus,
   ServerStatus,
 } from "@quark/contract/schemas";
-import { EventPublisher } from "@orpc/server";
+import { EventPublisher } from "@quark/config";
 import { log } from "@quark/config";
 import { processManager } from "@quark/manager";
 import {

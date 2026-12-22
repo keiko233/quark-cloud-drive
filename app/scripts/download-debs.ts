@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-import { $ } from "dax";
 import {
   closeSync,
   mkdirSync,
@@ -10,6 +9,7 @@ import {
   statSync,
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { commandExists, runCommand } from "./lib/process.ts";
 
 const SERVER_DIR = resolve(import.meta.dir, "..");
 const DEB_DIR = process.env.DEB_DIR || join(SERVER_DIR, ".deb-cache");
@@ -38,14 +38,14 @@ export function parseContentLength(value: string | null): number | undefined {
 
 async function contentLength(url: string): Promise<number | undefined> {
   try {
-    const response = await $.request(url)
-      .method("HEAD")
-      .timeout(30_000)
-      .fetch();
+    const response = await fetch(url, {
+      method: "HEAD",
+      signal: AbortSignal.timeout(30_000),
+    });
     const length = parseContentLength(
       response.headers.get("content-length"),
     );
-    await response.cancelBody();
+    await response.body?.cancel();
     return length;
   } catch {
     return undefined;
@@ -155,20 +155,55 @@ export async function cacheIsComplete(
 
 async function downloadWithAria(url: string, dest: string): Promise<void> {
   const part = `${dest}.part`;
-  await $`aria2c -x ${CONNECTIONS} -s ${CONNECTIONS} -k 1M \
-    --continue=true --max-tries=5 --retry-wait=2 \
-    --connect-timeout=15 --timeout=120 \
-    --file-allocation=none --auto-file-renaming=false --allow-overwrite=true \
-    --console-log-level=warn --summary-interval=0 \
-    -d ${dirname(dest)} -o ${basename(part)} ${url}`;
+  await runCommand([
+    "aria2c",
+    "-x",
+    String(CONNECTIONS),
+    "-s",
+    String(CONNECTIONS),
+    "-k",
+    "1M",
+    "--continue=true",
+    "--max-tries=5",
+    "--retry-wait=2",
+    "--connect-timeout=15",
+    "--timeout=120",
+    "--file-allocation=none",
+    "--auto-file-renaming=false",
+    "--allow-overwrite=true",
+    "--console-log-level=warn",
+    "--summary-interval=0",
+    "-d",
+    dirname(dest),
+    "-o",
+    basename(part),
+    url,
+  ]);
   renameSync(part, dest);
 }
 
 async function downloadWithCurl(url: string, dest: string): Promise<void> {
   const part = `${dest}.part`;
-  await $`curl -fL --retry 5 --retry-delay 2 --retry-all-errors \
-    --connect-timeout 15 --speed-limit 1024 --speed-time 60 \
-    -C - ${url} -o ${part}`;
+  await runCommand([
+    "curl",
+    "-fL",
+    "--retry",
+    "5",
+    "--retry-delay",
+    "2",
+    "--retry-all-errors",
+    "--connect-timeout",
+    "15",
+    "--speed-limit",
+    "1024",
+    "--speed-time",
+    "60",
+    "-C",
+    "-",
+    url,
+    "-o",
+    part,
+  ]);
   renameSync(part, dest);
 }
 
@@ -188,7 +223,7 @@ export async function downloadDeb(url: string, dest: string): Promise<void> {
   );
   rmSync(dest, { force: true });
 
-  if ($.commandExistsSync("aria2c")) {
+  if (commandExists("aria2c")) {
     await downloadWithAria(url, dest);
   } else {
     await downloadWithCurl(url, dest);

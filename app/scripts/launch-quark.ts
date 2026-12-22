@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-import { $ } from "dax";
 import {
   existsSync,
   readdirSync,
@@ -9,6 +8,7 @@ import { basename, dirname, join } from "node:path";
 import {
   execReplace,
   requireEnv,
+  runCommand,
   splitArgs,
 } from "./lib/process.ts";
 
@@ -105,7 +105,7 @@ async function main(): Promise<void> {
   if (!settingsScript) {
     throw new Error("configure-quark-settings.ts was not found");
   }
-  await $`bun run ${settingsScript} ${quarkDataDir}`;
+  await runCommand([process.execPath, "run", settingsScript, quarkDataDir]);
 
   // Prune transient Chromium crash dumps, metrics histograms, and stale
   // snapshots before launching so Chromium does not mmap old `.pma` files.
@@ -127,7 +127,7 @@ async function main(): Promise<void> {
     );
   }
 
-  await $`${wineserverBin} -k`.quiet().noThrow();
+  await runCommand([wineserverBin, "-k"], { quiet: true, noThrow: true });
   process.chdir(dirname(exe));
 
   const args = buildWineArgs({

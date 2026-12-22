@@ -9,7 +9,7 @@
 // spark runtime where the `wine start.exe /Unix LNK` launcher exits early
 // while Chromium keeps serving.
 
-import { EventPublisher } from "@orpc/server";
+import { EventPublisher } from "@quark/config";
 import { readFileSync, statSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { connect as netConnect } from "node:net";

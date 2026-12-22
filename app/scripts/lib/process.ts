@@ -1,11 +1,106 @@
-import type { CommandBuilder, CommandChild } from "dax";
-
 interface ExecveProcess {
   execve?: (
     file: string,
     args?: readonly string[],
     env?: NodeJS.ProcessEnv,
   ) => never;
+}
+
+export interface RunCommandOptions {
+  quiet?: boolean;
+  noThrow?: boolean;
+  timeoutMs?: number;
+  capture?: boolean;
+}
+
+export interface RunCommandResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+/** Check whether an executable exists on PATH using Bun's native lookup. */
+export function commandExists(name: string): boolean {
+  return Bun.which(name) !== null;
+}
+
+/**
+ * Run a child command with Bun.spawn (replacing `dax`). Inherits stdio by
+ * default; pass `quiet: true` to discard output, `capture: true` to collect
+ * stdout/stderr strings, `noThrow: true` to return non-zero exit codes, and
+ * `timeoutMs` to kill long-running commands with exit code 124.
+ */
+export async function runCommand(
+  cmd: readonly string[],
+  options: RunCommandOptions = {},
+): Promise<RunCommandResult> {
+  const stdoutMode = options.capture
+    ? "pipe"
+    : options.quiet
+    ? "ignore"
+    : "inherit";
+  const stderrMode = options.capture
+    ? "pipe"
+    : options.quiet
+    ? "ignore"
+    : "inherit";
+
+  let proc: ReturnType<typeof Bun.spawn>;
+  try {
+    proc = Bun.spawn([...cmd], {
+      stdin: "ignore",
+      stdout: stdoutMode,
+      stderr: stderrMode,
+    });
+  } catch (error) {
+    if (options.noThrow) {
+      return {
+        code: 127,
+        stdout: "",
+        stderr: error instanceof Error ? error.message : String(error),
+      };
+    }
+    throw error;
+  }
+
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (options.timeoutMs && options.timeoutMs > 0) {
+    timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        proc.kill();
+      } catch {
+        // already exited
+      }
+    }, options.timeoutMs);
+  }
+
+  const stdoutPromise =
+    options.capture && proc.stdout && typeof proc.stdout !== "number"
+      ? new Response(proc.stdout).text()
+      : Promise.resolve("");
+  const stderrPromise =
+    options.capture && proc.stderr && typeof proc.stderr !== "number"
+      ? new Response(proc.stderr).text()
+      : Promise.resolve("");
+
+  const [exitCode, stdout, stderr] = await Promise.all([
+    proc.exited,
+    stdoutPromise,
+    stderrPromise,
+  ]);
+  if (timer) clearTimeout(timer);
+
+  const code = timedOut ? 124 : exitCode;
+  if (code !== 0 && !options.noThrow) {
+    throw new Error(
+      `Command failed (exit ${code}): ${cmd.join(" ")}${
+        stderr.trim() ? `\n${stderr.trim()}` : ""
+      }`,
+    );
+  }
+  return { code, stdout, stderr };
 }
 
 /**
@@ -23,10 +118,24 @@ export function execReplace(file: string, args: string[]): never {
 }
 
 /** Start a background command without leaving an unhandled rejection behind. */
-export function spawnBackground(builder: CommandBuilder): CommandChild {
-  const child = builder.noThrow().spawn();
-  child.catch(() => {});
-  return child;
+export function spawnBackground(cmd: readonly string[]): {
+  kill: () => void;
+} {
+  const child = Bun.spawn([...cmd], {
+    stdin: "ignore",
+    stdout: "inherit",
+    stderr: "inherit",
+  });
+  void child.exited.catch(() => {});
+  return {
+    kill: () => {
+      try {
+        child.kill();
+      } catch {
+        // already exited
+      }
+    },
+  };
 }
 
 /** Keep a container process alive so its logs/VNC remain available on errors. */

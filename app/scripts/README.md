@@ -1,7 +1,7 @@
 # Scripts
 
 The scripts in this directory are TypeScript programs built with
-[dax](https://github.com/dsherret/dax). Run them with Bun; do not call them
+Bun's native process APIs. Run them with Bun; do not call them
 with a shell.
 
 | Script | Purpose |

@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-import { $ } from "dax";
 import {
   chmodSync,
   existsSync,
@@ -14,9 +13,11 @@ import {
 } from "node:fs";
 import { basename, join, posix, resolve } from "node:path";
 import {
+  commandExists,
   execReplace,
   holdOpen,
   isRoot,
+  runCommand,
   shellQuote,
   spawnBackground,
 } from "./lib/process.ts";
@@ -275,7 +276,7 @@ async function waitForSocket(timeoutMs: number): Promise<boolean> {
     } catch {
       // not created yet
     }
-    await $.sleep(200);
+    await Bun.sleep(200);
   }
   return false;
 }
@@ -355,8 +356,8 @@ async function main(): Promise<void> {
 `,
   );
   if (isRoot()) {
-    await $`chown wineuser:wineuser ${RUNTIME_DIR}`;
-    await $`chown wineuser:wineuser ${join(RUNTIME_DIR, "asoundrc")}`;
+    await runCommand(["chown", "wineuser:wineuser", RUNTIME_DIR]);
+    await runCommand(["chown", "wineuser:wineuser", join(RUNTIME_DIR, "asoundrc")]);
   }
 
   // Auto-detect VAAPI driver for Intel GPU hardware video acceleration.
@@ -398,15 +399,23 @@ async function main(): Promise<void> {
   if (
     (process.env.QUARK_DISPLAY || "xvfb") === "xorg" &&
     gpu &&
-    $.commandExistsSync("Xorg")
+    commandExists("Xorg")
   ) {
     writeFileSync(XORG_CONFIG, buildXorgConfig(gpu.busId));
     console.log(
       `--- Starting Xorg (modesetting/DRI3, pinned to ${gpu.busId}) ---`,
     );
-    const xorg = spawnBackground(
-      $`Xorg :0 -noreset -nolisten tcp -config ${XORG_CONFIG} -logfile /tmp/Xorg.0.log`,
-    );
+    const xorg = spawnBackground([
+      "Xorg",
+      ":0",
+      "-noreset",
+      "-nolisten",
+      "tcp",
+      "-config",
+      XORG_CONFIG,
+      "-logfile",
+      "/tmp/Xorg.0.log",
+    ]);
     if (await waitForSocket(8_000)) {
       console.log("Xorg started with hardware DRI3.");
       useHwXorg = true;
@@ -430,11 +439,21 @@ async function main(): Promise<void> {
     );
     delete process.env.MESA_GL_VERSION_OVERRIDE;
     delete process.env.MESA_LOADER_DRIVER_OVERRIDE;
-    spawnBackground(
-      $`Xvfb :0 -screen 0 ${
-        process.env.XVFB_SCREEN || "1024x768x16"
-      } -ac -noreset -nolisten tcp -extension GLX -dpi 96`,
-    );
+    spawnBackground([
+      "Xvfb",
+      ":0",
+      "-screen",
+      "0",
+      process.env.XVFB_SCREEN || "1024x768x16",
+      "-ac",
+      "-noreset",
+      "-nolisten",
+      "tcp",
+      "-extension",
+      "GLX",
+      "-dpi",
+      "96",
+    ]);
     await waitForSocket(4_000);
   }
 
@@ -442,9 +461,21 @@ async function main(): Promise<void> {
     console.log(
       "--- Starting persistent x11vnc on :5900 (VNC_ONDEMAND=false) ---",
     );
-    spawnBackground(
-      $`x11vnc -display :0 -forever -shared -nopw -localhost -rfbport 5900 -cursor most -noxdamage -quiet`,
-    );
+    spawnBackground([
+      "x11vnc",
+      "-display",
+      ":0",
+      "-forever",
+      "-shared",
+      "-nopw",
+      "-localhost",
+      "-rfbport",
+      "5900",
+      "-cursor",
+      "most",
+      "-noxdamage",
+      "-quiet",
+    ]);
   } else {
     console.log("--- VNC mode: on-demand x11vnc via /vnc/ws ---");
   }
@@ -511,16 +542,17 @@ async function main(): Promise<void> {
   }
 
   if (isRoot()) {
-    await $`chown -R wineuser:wineuser ${dataDir}`;
-    await $`chmod -R u+rwX ${dataDir}`;
-    const dataWritable = await $`su -s /bin/bash wineuser -c ${
-      `test -w ${shellQuote(dataDir)}`
-    }`.quiet().noThrow();
+    await runCommand(["chown", "-R", "wineuser:wineuser", dataDir]);
+    await runCommand(["chmod", "-R", "u+rwX", dataDir]);
+    const dataWritable = await runCommand(
+      ["su", "-s", "/bin/bash", "wineuser", "-c", `test -w ${shellQuote(dataDir)}`],
+      { quiet: true, noThrow: true },
+    );
     if (dataWritable.code !== 0) {
       console.error(
         `ERROR: Quark data directory is not writable by wineuser: ${dataDir}`,
       );
-      await $`ls -ld ${dataDir}`;
+      await runCommand(["ls", "-ld", dataDir], { noThrow: true });
       await holdOpen();
     }
 
@@ -531,17 +563,17 @@ async function main(): Promise<void> {
         ...extraMounts.map((mount) => mount.unixRoot),
       ]
     ) {
-      await $`chown wineuser:wineuser ${targetRoot}`;
-      await $`chmod u+rwX ${targetRoot}`;
-      const writable =
-        await $`su -s /bin/bash wineuser -c ${
-          `test -w ${shellQuote(targetRoot)}`
-        }`.quiet().noThrow();
+      await runCommand(["chown", "wineuser:wineuser", targetRoot]);
+      await runCommand(["chmod", "u+rwX", targetRoot]);
+      const writable = await runCommand(
+        ["su", "-s", "/bin/bash", "wineuser", "-c", `test -w ${shellQuote(targetRoot)}`],
+        { quiet: true, noThrow: true },
+      );
       if (writable.code !== 0) {
         console.error(
           `ERROR: Quark download directory is not writable by wineuser: ${targetRoot}`,
         );
-        await $`ls -ld ${targetRoot}`;
+        await runCommand(["ls", "-ld", targetRoot], { noThrow: true });
         await holdOpen();
       }
     }
@@ -572,7 +604,7 @@ async function main(): Promise<void> {
   console.log(
     `--- Launching server (API on :${process.env.SERVER_PORT || "3000"}) ---`,
   );
-  if (!$.commandExistsSync("bun")) {
+  if (!commandExists("bun")) {
     console.error("ERROR: bun is required for the server");
     await holdOpen();
   }
@@ -598,9 +630,10 @@ async function main(): Promise<void> {
       `WINESYNC=${quote(process.env.WINESYNC)}`,
       `${quote(process.env.WINE_BIN)} wineboot --init`,
     ].join(" ") + " >/tmp/wineboot-init.log 2>&1";
-    const result = await $`su -s /bin/bash wineuser -c ${wineboot}`
-      .timeout(120_000)
-      .noThrow();
+    const result = await runCommand(
+      ["su", "-s", "/bin/bash", "wineuser", "-c", wineboot],
+      { timeoutMs: 120_000, noThrow: true },
+    );
     if (result.code === 124) {
       console.log(
         "  WARNING: wineboot --init still running after 120s; continuing anyway.",
@@ -613,14 +646,20 @@ async function main(): Promise<void> {
       console.log(
         "  WARNING: wineboot finished but wow64.dll missing; Quark may fail to launch.",
       );
-      await $`tail -n 5 /tmp/wineboot-init.log`.noThrow();
+      await runCommand(["tail", "-n", "5", "/tmp/wineboot-init.log"], { noThrow: true });
     }
-    await $`su -s /bin/bash wineuser -c ${
-      `WINEPREFIX=${quote(process.env.WINEPREFIX)} ${
-        quote(process.env.WINESERVER_BIN)
-      } -k`
-    }`.quiet().noThrow();
-    await $.sleep(1_000);
+    await runCommand(
+      [
+        "su",
+        "-s",
+        "/bin/bash",
+        "wineuser",
+        "-c",
+        `WINEPREFIX=${quote(process.env.WINEPREFIX)} ${quote(process.env.WINESERVER_BIN)} -k`,
+      ],
+      { quiet: true, noThrow: true },
+    );
+    await Bun.sleep(1_000);
   }
 
   process.chdir(REPO_ROOT);

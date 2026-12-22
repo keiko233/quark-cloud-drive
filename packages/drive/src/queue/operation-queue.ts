@@ -4,7 +4,7 @@
 //
 // Replaces the legacy p-queue + `activeBrowserOperationLabel` global.
 
-import { EventPublisher } from "@orpc/server";
+import { EventPublisher } from "@quark/config";
 import type { BrowserQueueStatus } from "@quark/contract/schemas";
 import { QUEUE_MAX_WAITING, QUEUE_OPERATION_TIMEOUT_MS } from "@quark/config";
 import { log } from "@quark/config";

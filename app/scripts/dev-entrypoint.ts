@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-import { $ } from "dax";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -7,14 +6,14 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
-import { execReplace } from "./lib/process.ts";
+import { commandExists, execReplace, runCommand } from "./lib/process.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
 
 async function main(): Promise<void> {
   process.chdir(REPO_ROOT);
 
-  if (!$.commandExistsSync("bun")) {
+  if (!commandExists("bun")) {
     console.error("ERROR: bun is required for development");
     process.exit(1);
   }
@@ -33,7 +32,7 @@ async function main(): Promise<void> {
     console.log(
       "--- Installing workspace dependencies (bun.lock changed) ---",
     );
-    await $`bun install --frozen-lockfile`;
+    await runCommand(["bun", "install", "--frozen-lockfile"]);
     writeFileSync(stamp, `${lockHash}\n`);
   }
 

@@ -99,6 +99,10 @@ test("isQuarkOrWineProcess catches plugplay.exe, winedevice.exe, and Wine helper
     true,
   );
   assertEquals(
+    isQuarkOrWineProcess("wine64-preloade", "/opt/deepin-wine8-stable/bin/wine64-preloader"),
+    true,
+  );
+  assertEquals(
     isQuarkOrWineProcess("crrenderermain", "QuarkCloudDrive.exe --type=renderer"),
     true,
   );

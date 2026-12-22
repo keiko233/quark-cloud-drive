@@ -8,6 +8,7 @@ import {
   clearDownloadTargetCache,
   controlDownloads,
   cookieStore,
+  createDirectQuarkTransport,
   getAccount,
   getFile,
   getOperationQueue,
@@ -21,6 +22,7 @@ import {
   loginStatus,
   loginStatusCache,
   prepareDownloadLink,
+  probeQuarkLogin,
   QuarkApiError,
   readLoginStateRaw,
   saveShare,
@@ -100,10 +102,10 @@ export const driveProcedures = {
       );
       loginStatusCache.delete("s");
       clearDownloadTargetCache();
-      const status = await withDriveSession(
-        () => loginStatus({ raw: false }),
-        { login: false },
-      ).catch(() => ({ loggedIn: false }));
+      // Probe the saved cookie directly so wine mode does not wake Wine or
+      // check a stale renderer session.
+      const status = await probeQuarkLogin(createDirectQuarkTransport())
+        .catch(() => ({ loggedIn: false }));
       return { savedCookies, loggedIn: status.loggedIn };
     }),
 

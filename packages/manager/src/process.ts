@@ -58,7 +58,8 @@ const WINE_NAME_PREFIXES = [
   "iexplore",
   "wineboot",
   "wine-preloader",
-  "wine64-preloader",
+  // Linux truncates /proc/<pid>/comm to 15 bytes ("wine64-preloader" -> "wine64-preloade").
+  "wine64-preloade",
   "conhost.exe",
   "start.exe",
   "tabtip.exe",

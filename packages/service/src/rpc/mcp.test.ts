@@ -3,6 +3,7 @@ import { test } from "bun:test";
 import {
   type CdpBrowser,
   clearDownloadTargetCache,
+  cookieStore,
   kvStore,
   QUARK_HOME_PAGE_URL,
   setBrowser,
@@ -268,5 +269,34 @@ test("MCP and REST share native downloads, targetDir routing, streaming links, a
   } finally {
     setBrowser(null);
     clearDownloadTargetCache();
+  }
+});
+
+test("POST /login/cookie verifies saved cookies directly without waking Wine", async () => {
+  await kvStore.open();
+  setBrowser(null);
+  const originalFetch = globalThis.fetch;
+  let seenCookie = "";
+  let seenUrl = "";
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    seenUrl = String(input);
+    const headers = new Headers(init?.headers);
+    seenCookie = headers.get("cookie") ?? "";
+    return new Response(
+      JSON.stringify({ code: 0, data: { use_capacity: 1, total_capacity: 10 } }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  }) as typeof fetch;
+
+  try {
+    const res = await http("/login/cookie", {
+      cookie: "__pus=pus-123; __puus=puus-456",
+    });
+    assertEquals(res, { savedCookies: 2, loggedIn: true });
+    assert.match(seenUrl, /\/1\/clouddrive\/member\?/);
+    assertEquals(seenCookie, "__pus=pus-123; __puus=puus-456");
+  } finally {
+    globalThis.fetch = originalFetch;
+    await cookieStore.clear();
   }
 });

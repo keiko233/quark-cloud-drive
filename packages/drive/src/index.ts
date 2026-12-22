@@ -71,6 +71,7 @@ export {
 export { kvStore } from "./store/kv.ts";
 export { cookieStore } from "./store/cookie-store.ts";
 export { createDirectQuarkTransport, flushDirectPuus } from "./api/direct-transport.ts";
+export { probeQuarkLogin } from "./api/user-info-api.ts";
 export { nativeDownloader, NativeHeadlessDownloader } from "./stream/native-downloader.ts";
 export { loginStatusCache } from "./cache/caches.ts";
 export type { TaskRecord } from "./store/kv.ts";

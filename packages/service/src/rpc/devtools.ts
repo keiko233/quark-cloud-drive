@@ -11,12 +11,9 @@
 // differs, so we serve our own CSP-free shell at /devtools/http/inspector.html
 // that loads the same frontend entrypoint and lets the ws URL be any host.
 
-import { Hono } from "hono";
-import type { Context } from "hono";
-import type { ContentfulStatusCode } from "hono/utils/http-status";
-import { CDP_PROXY_PORT } from "@quark/config";
-import { log } from "@quark/config";
-import type { DevtoolsData } from "./ws.ts";
+import { Elysia } from "elysia";
+import { CDP_PROXY_PORT, log } from "@quark/config";
+import { devtoolsWsHandlers } from "./ws.ts";
 
 const HTTP_PREFIX = "/devtools/http";
 const WS_PREFIX = "/devtools/ws";
@@ -153,106 +150,7 @@ function resolveCdpTarget(): { hostname: string; port: number } {
   return { hostname: "127.0.0.1", port: CDP_PROXY_PORT };
 }
 
-export const devtoolsApp = new Hono();
-
-// Target picker page: lists the browser's page targets (from /json/list) with
-// an Inspect link each, plus a browser-level multi-target option.
-devtoolsApp.get(
-  "/devtools",
-  (c) =>
-    c.html(PICKER_PAGE, 200, { "Content-Type": "text/html; charset=utf-8" }),
-);
-
-// JSON feed for the picker: the CDP target list enriched with ready-made
-// inspect URLs that route through this client's ws bridge + asset proxy.
-devtoolsApp.get("/devtools/api/targets", async (c) => {
-  const { hostname, port } = resolveCdpTarget();
-  const host = c.req.header("host") ?? `127.0.0.1:${port}`;
-  const inspectUrl = (wsUrl: string): string =>
-    `/devtools/http/inspector.html?ws=${
-      encodeURIComponent(
-        `${host}${WS_PREFIX}${wsUrl.replace(/^ws:\/\/[^/]+/, "")}`,
-      )
-    }`;
-  try {
-    const listResp = await fetch(
-      `http://${hostname}:${port}/json/list`,
-      { signal: AbortSignal.timeout(5000) },
-    );
-    if (!listResp.ok) throw new Error(`CDP proxy responded ${listResp.status}`);
-    const targets = await listResp.json() as Array<{
-      id?: string;
-      type?: string;
-      title?: string;
-      url?: string;
-      webSocketDebuggerUrl?: string;
-    }>;
-    const pickerTargets = targets
-      .filter((t) => t.id && (t.type === "page" || t.type === "webview"))
-      .map((t) => ({
-        id: t.id,
-        title: t.title ?? "",
-        url: t.url ?? "",
-        inspectUrl: t.webSocketDebuggerUrl
-          ? inspectUrl(t.webSocketDebuggerUrl)
-          : null,
-      }));
-    const version = await fetch(
-      `http://${hostname}:${port}/json/version`,
-      { signal: AbortSignal.timeout(5000) },
-    ).then((r) => r.json() as Promise<{ webSocketDebuggerUrl?: string }>);
-    return c.json({
-      browser: version.webSocketDebuggerUrl
-        ? inspectUrl(version.webSocketDebuggerUrl)
-        : null,
-      targets: pickerTargets,
-    });
-  } catch (error) {
-    return c.json(
-      {
-        error: `CDP not reachable at ${hostname}:${port} (is Quark running?)`,
-        detail: String(error),
-      },
-      502,
-    );
-  }
-});
-
-// CSP-free inspector shell served locally so the frontend can attach to any
-// ws host. Registered before the /devtools/http/* catch-all.
-devtoolsApp.get(
-  `${HTTP_PREFIX}/inspector.html`,
-  (c) => c.html(INSPECTOR_SHELL),
-);
-
-/**
- * WebSocket bridge: browser <-> CDP proxy. Mirrors the /vnc/ws pattern but
- * both sides are WebSockets, so this is a WS->WS relay instead of WS->TCP.
- *
- * Resolved before Hono, for the same reason as the noVNC bridge: Bun upgrades
- * at the server level and needs `undefined` back from the fetch handler.
- */
-export function devtoolsWsData(req: Request): DevtoolsData | null {
-  const { pathname } = new URL(req.url);
-  if (pathname !== WS_PREFIX && !pathname.startsWith(`${WS_PREFIX}/`)) {
-    return null;
-  }
-  const path = pathname.slice(WS_PREFIX.length) || "/";
-  const { hostname, port } = resolveCdpTarget();
-  return {
-    kind: "devtools",
-    url: `ws://${hostname}:${port}${path}`,
-    upstream: null,
-    pending: [],
-    closed: false,
-  };
-}
-
-// Proxy the embedded browser's DevTools frontend assets so the shell and the
-// frontend load from the client origin (same as /vnc/* serving noVNC assets).
-// The browser serves the frontend under /devtools/*; the client URL carries an
-// extra /http/ segment, so the forwarded path is /devtools + rest.
-async function proxyDevtoolsAsset(c: Context, rest: string): Promise<Response> {
+async function proxyDevtoolsAsset(rest: string): Promise<Response> {
   const { hostname, port } = resolveCdpTarget();
   try {
     const resp = await fetch(
@@ -263,25 +161,128 @@ async function proxyDevtoolsAsset(c: Context, rest: string): Promise<Response> {
     const headers: Record<string, string> = {};
     const contentType = resp.headers.get("content-type");
     if (contentType) headers["content-type"] = contentType;
-    return c.body(body, resp.status as ContentfulStatusCode, headers);
+    return new Response(body, { status: resp.status, headers });
   } catch (error) {
-    return c.text(`devtools http proxy error: ${error}`, 502);
+    return new Response(`devtools http proxy error: ${error}`, { status: 502 });
   }
 }
 
-devtoolsApp.get(`${HTTP_PREFIX}/*`, (c) => {
-  const url = new URL(c.req.url);
-  const rest = url.pathname.slice(HTTP_PREFIX.length);
-  return proxyDevtoolsAsset(c, rest + url.search);
-});
-
-// Catch-all for any other root-relative /devtools/* asset the frontend may
-// request (e.g. /devtools/bundled/...) that isn't served under /http/.
-devtoolsApp.get("/devtools/*", (c) => {
-  const url = new URL(c.req.url);
-  const rest = url.pathname.slice("/devtools".length);
-  return proxyDevtoolsAsset(c, rest + url.search);
-});
+export const devtoolsApp = new Elysia({ name: "devtools" })
+  // Target picker page: lists the browser's page targets (from /json/list) with
+  // an Inspect link each, plus a browser-level multi-target option.
+  .get(
+    "/devtools",
+    () =>
+      new Response(PICKER_PAGE, {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      }),
+    { detail: { hide: true } },
+  )
+  // JSON feed for the picker: the CDP target list enriched with ready-made
+  // inspect URLs that route through this client's ws bridge + asset proxy.
+  .get(
+    "/devtools/api/targets",
+    async ({ request }) => {
+      const { hostname, port } = resolveCdpTarget();
+      const host = request.headers.get("host") ?? `127.0.0.1:${port}`;
+      const inspectUrl = (wsUrl: string): string =>
+        `/devtools/http/inspector.html?ws=${
+          encodeURIComponent(
+            `${host}${WS_PREFIX}${wsUrl.replace(/^ws:\/\/[^/]+/, "")}`,
+          )
+        }`;
+      try {
+        const listResp = await fetch(
+          `http://${hostname}:${port}/json/list`,
+          { signal: AbortSignal.timeout(5000) },
+        );
+        if (!listResp.ok) {
+          throw new Error(`CDP proxy responded ${listResp.status}`);
+        }
+        const targets = (await listResp.json()) as Array<{
+          id?: string;
+          type?: string;
+          title?: string;
+          url?: string;
+          webSocketDebuggerUrl?: string;
+        }>;
+        const pickerTargets = targets
+          .filter((t) => t.id && (t.type === "page" || t.type === "webview"))
+          .map((t) => ({
+            id: t.id,
+            title: t.title ?? "",
+            url: t.url ?? "",
+            inspectUrl: t.webSocketDebuggerUrl
+              ? inspectUrl(t.webSocketDebuggerUrl)
+              : null,
+          }));
+        const version = await fetch(
+          `http://${hostname}:${port}/json/version`,
+          { signal: AbortSignal.timeout(5000) },
+        ).then((r) => r.json() as Promise<{ webSocketDebuggerUrl?: string }>);
+        return Response.json({
+          browser: version.webSocketDebuggerUrl
+            ? inspectUrl(version.webSocketDebuggerUrl)
+            : null,
+          targets: pickerTargets,
+        });
+      } catch (error) {
+        return Response.json(
+          {
+            error: `CDP not reachable at ${hostname}:${port} (is Quark running?)`,
+            detail: String(error),
+          },
+          { status: 502 },
+        );
+      }
+    },
+    { detail: { hide: true } },
+  )
+  // CSP-free inspector shell served locally so the frontend can attach to any
+  // ws host. Registered before the /devtools/http/* catch-all.
+  .get(
+    `${HTTP_PREFIX}/inspector.html`,
+    () =>
+      new Response(INSPECTOR_SHELL, {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      }),
+    { detail: { hide: true } },
+  )
+  // Native Bun WebSocket -> CDP proxy bridge.
+  .ws(`${WS_PREFIX}/*`, {
+    parse: () => undefined,
+    open(ws) {
+      devtoolsWsHandlers.open(ws);
+    },
+    message(ws, message) {
+      devtoolsWsHandlers.message(ws, message);
+    },
+    close(ws) {
+      devtoolsWsHandlers.close(ws);
+    },
+  })
+  .get(
+    `${HTTP_PREFIX}/*`,
+    ({ request }) => {
+      const url = new URL(request.url);
+      const rest = url.pathname.slice(HTTP_PREFIX.length);
+      return proxyDevtoolsAsset(rest + url.search);
+    },
+    { detail: { hide: true } },
+  )
+  // Catch-all for any other root-relative /devtools/* asset the frontend may
+  // request (e.g. /devtools/bundled/...) that isn't served under /http/.
+  .get(
+    "/devtools/*",
+    ({ request }) => {
+      const url = new URL(request.url);
+      const rest = url.pathname.slice("/devtools".length);
+      return proxyDevtoolsAsset(rest + url.search);
+    },
+    { detail: { hide: true } },
+  );
 
 log.debug(
   `DevTools page: /devtools (CDP → 127.0.0.1:${CDP_PROXY_PORT}, ws bridge + http proxy under /devtools)`,

@@ -11,6 +11,7 @@
  */
 export { bootstrap } from "./bootstrap.ts";
 export type { BootstrapOptions } from "./bootstrap.ts";
-export { startService } from "./rpc/index.ts";
+export { app, startService } from "./rpc/index.ts";
+export type { App } from "./rpc/index.ts";
 export { sleeper } from "./rpc/runtime.ts";
 export { connect } from "./session/connect.ts";

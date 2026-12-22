@@ -1,5 +1,5 @@
-import { Hono } from "hono";
-import { ORPCError } from "@orpc/server";
+import { Elysia } from "elysia";
+import { AppError } from "@quark/contract";
 import { log } from "@quark/config";
 import {
   buildRfc6266ContentDisposition,
@@ -33,10 +33,6 @@ const PASSTHROUGH_RESPONSE_HEADERS = [
 
 export interface BunTimeoutCapableServer {
   timeout?(req: Request, seconds: number): void;
-}
-
-export interface DownloadProxyBindings {
-  server?: BunTimeoutCapableServer;
 }
 
 export interface DownloadStreamHandlerOptions {
@@ -248,7 +244,7 @@ export async function handleDownloadStreamRequest(
     if (ac.signal.aborted) {
       return new Response(null, { status: 499 });
     }
-    if (error instanceof ORPCError) {
+    if (error instanceof AppError) {
       return Response.json(
         { code: error.code, message: error.message },
         { status: error.status },
@@ -278,13 +274,23 @@ export async function handleDownloadStreamRequest(
   }
 }
 
-export const downloadProxyApp = new Hono<{ Bindings: DownloadProxyBindings }>();
+export function createDownloadProxyApp(
+  getServer: () => BunTimeoutCapableServer | null | undefined,
+) {
+  const handle = ({
+    request,
+    params,
+  }: {
+    request: Request;
+    params: { token: string };
+  }) =>
+    handleDownloadStreamRequest(request, params.token, {
+      disableIdleTimeout: (req) => getServer()?.timeout?.(req, 0),
+    });
 
-downloadProxyApp.on(
-  ["GET", "HEAD"],
-  ["/dl/:token/:filename", "/dl/:token"],
-  (c) =>
-    handleDownloadStreamRequest(c.req.raw, c.req.param("token"), {
-      disableIdleTimeout: (req) => c.env?.server?.timeout?.(req, 0),
-    }),
-);
+  return new Elysia({ name: "download-proxy" })
+    .get("/dl/:token/:filename", handle, { detail: { hide: true } })
+    .head("/dl/:token/:filename", handle, { detail: { hide: true } })
+    .get("/dl/:token", handle, { detail: { hide: true } })
+    .head("/dl/:token", handle, { detail: { hide: true } });
+}

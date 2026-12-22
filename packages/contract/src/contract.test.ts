@@ -20,42 +20,21 @@ import {
   ServerStatusSchema,
 } from "./schemas.ts";
 
-type AnyContractProc = {
-  "~orpc": {
-    route: { method?: string; path?: string; inputStructure?: string };
-    inputSchema?: unknown;
-    outputSchema?: unknown;
-  };
-};
-
-function proc(contract: unknown, key: string): AnyContractProc {
-  const p = (contract as Record<string, unknown>)[key];
-  if (!p || typeof p !== "object") {
-    throw new Error(`contract procedure ${key} not found`);
-  }
-  return p as AnyContractProc;
-}
-
 test("listFile is a plain JSON file API lookup", () => {
-  const definition = proc(clientContract, "listFiles")["~orpc"];
-  const output = definition.outputSchema as {
-    getEventIteratorSchemaDetails?: unknown;
-  };
-  assertEquals(output.getEventIteratorSchemaDetails, undefined);
+  const definition = clientContract.listFiles;
+  assertEquals("sse" in definition, false);
+  assertEquals(definition.method, "GET");
+  assertEquals(definition.path, "/files");
 
-  const input = definition.inputSchema as {
-    safeParse(value: unknown): { success: boolean };
-  };
-  assertEquals(input.safeParse({}).success, true);
-  assertEquals(input.safeParse({ query: {} }).success, true);
-  assertEquals(input.safeParse({ query: { fid: "0" } }).success, true);
+  assertEquals(definition.query.safeParse({}).success, true);
+  assertEquals(definition.query.safeParse({ fid: "0" }).success, true);
   assertEquals(
-    input.safeParse({ query: { fid: "folder-fid", raw: "true" } }).success,
+    definition.query.safeParse({ fid: "folder-fid", raw: "true" }).success,
     true,
   );
   // The old path-based input is gone; unknown query keys must be rejected.
   assertEquals(
-    input.safeParse({ query: { path: "Movies" } }).success,
+    definition.query.safeParse({ path: "Movies" }).success,
     false,
   );
 });
@@ -126,16 +105,14 @@ test("share save input accepts a share URL or bare id, rejects junk", () => {
 });
 
 test("local download and streaming link schemas round-trip", () => {
-  const startInput = proc(clientContract, "startDownload")["~orpc"].inputSchema as {
-    safeParse(value: unknown): { success: boolean };
-  };
-  assertEquals(startInput.safeParse({ body: { fid: "f1" } }).success, true);
+  const startBody = clientContract.startDownload.body;
+  assertEquals(startBody.safeParse({ fid: "f1" }).success, true);
   assertEquals(
-    startInput.safeParse({ body: { fid: "f1", targetDir: "media/movies" } }).success,
+    startBody.safeParse({ fid: "f1", targetDir: "media/movies" }).success,
     true,
   );
   assertEquals(
-    startInput.safeParse({ body: { fid: "f1", targetDir: "   " } }).success,
+    startBody.safeParse({ fid: "f1", targetDir: "   " }).success,
     false,
   );
 

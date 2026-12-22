@@ -9,14 +9,12 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
     "@novnc/novnc": "^1.7.0",
-    "@orpc/openapi": "^1.15.0",
-    "@orpc/server": "^1.15.0",
-    "@orpc/zod": "^1.15.0",
     "@quark/config": "workspace:*",
     "@quark/contract": "workspace:*",
     "@quark/drive": "workspace:*",
     "@quark/manager": "workspace:*",
-    "hono": "^4.13.5",
-    "zod": "^4.5.4"
+    "zod": "^4.5.4",
+    "elysia": "^1.4.32",
+    "@elysiajs/openapi": "^1.4.0"
   }
 }

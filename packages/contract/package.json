@@ -9,7 +9,6 @@
     "./client": "./src/client.ts"
   },
   "dependencies": {
-    "@orpc/contract": "^1.15.0",
     "zod": "^4.5.4"
   }
 }

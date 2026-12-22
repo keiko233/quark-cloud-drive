@@ -1,29 +1,31 @@
-import { implement, ORPCError } from "@orpc/server";
+import { Elysia, sse } from "elysia";
+import { AppError } from "@quark/contract";
 import { clientContract } from "@quark/contract/client";
 import type { ClientEvent } from "@quark/contract/schemas";
 import {
   Channel,
+  controlCloudTasks,
+  controlDownloads,
+  getAccount,
+  getFile,
   getOperationQueue,
   getRuntimeConfig,
-  isQuarkInputError,
-  prepareDownloadLink,
-  readLoginStateRaw,
-  updateRuntimeConfig,
-  listDownloads,
-  getFile,
-  saveShare,
   getShareImport,
+  isQuarkInputError,
   isQuarkLoginError,
-  QuarkApiError,
+  listCloudTasks,
+  listDownloads,
   listFiles,
   loginStatus,
+  prepareDownloadLink,
+  QuarkApiError,
+  readLoginStateRaw,
+  saveShare,
   startDownload,
-  listCloudTasks,
-  controlDownloads,
-  controlCloudTasks,
-  getAccount,
+  updateRuntimeConfig,
 } from "@quark/drive";
 import { processManager, streamManagerEvents } from "@quark/manager";
+import { log } from "@quark/config";
 import { loginQRCode } from "../session/login-qrcode.ts";
 import { resolveRequestBaseOrigin, type RpcContext } from "./context.ts";
 import { sleeper } from "./runtime.ts";
@@ -36,218 +38,612 @@ import {
   markManualStop,
 } from "../monitor/status.ts";
 
-const base = implement(clientContract)
-  .$context<RpcContext>()
-  .use(async ({ next, errors }) => {
-    try {
-      return await next();
-    } catch (error) {
-      if (error instanceof ORPCError) throw error;
-      if (isQuarkInputError(error)) {
-        throw errors.BAD_REQUEST({ message: error.message });
-      }
-      if (isQuarkLoginError(error)) {
-        throw errors.UNAUTHORIZED({
-          message: "Sign in to Quark with login_qr_code (GET /login/qrcode) and retry.",
-        });
-      }
-      if (error instanceof QuarkApiError) {
-        throw errors.BAD_GATEWAY({ message: error.message });
-      }
-      throw errors.INTERNAL_SERVER_ERROR({
-        message: error instanceof Error ? error.message : String(error),
-      });
-    }
+export interface ProcedureCallOptions {
+  context?: RpcContext;
+  signal?: AbortSignal;
+}
+
+/** Normalize domain errors into structured AppErrors shared by REST & MCP. */
+export function normalizeAppError(error: unknown): AppError {
+  if (error instanceof AppError) return error;
+  if (isQuarkInputError(error)) {
+    return new AppError("BAD_REQUEST", { message: error.message, cause: error });
+  }
+  if (isQuarkLoginError(error)) {
+    return new AppError("UNAUTHORIZED", {
+      message: "Sign in to Quark with login_qr_code (GET /login/qrcode) and retry.",
+      cause: error,
+    });
+  }
+  if (error instanceof QuarkApiError) {
+    return new AppError("BAD_GATEWAY", { message: error.message, cause: error });
+  }
+  return new AppError("INTERNAL_SERVER_ERROR", {
+    message: error instanceof Error ? error.message : String(error),
+    cause: error,
   });
+}
 
-export const clientRouter = base.router({
-  config: base.config.handler(() => getRuntimeConfig()),
+async function runProcedure<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (error) {
+    const normalized = normalizeAppError(error);
+    log.error(`API error [${normalized.code}]:`, normalized.message);
+    throw normalized;
+  }
+}
 
-  updateConfig: base.updateConfig.handler(({ input }) =>
-    updateRuntimeConfig(input.body)
-  ),
-
-  status: base.status.handler(async () => {
-    const process = await processManager.status();
-    const status = await sleeper.status() ?? await getSavedRuntimeStatus();
-    const config = await getRuntimeConfig();
-    if (status) {
-      const login = process.state === "stopped" || process.state === "starting"
-        ? "unknown"
-        : readLoginStateRaw();
-      return makeRuntimeStatus({
-        process,
-        login,
-        runningTasks: status.tasks.running,
-        tasksCheckedAt: status.tasks.checkedAt,
-        queue: getOperationQueue().status(),
-        idleForMs: status.idleForMs,
-        config,
-        lastCheckAt: status.monitor.lastCheckAt,
-        nextCheckAt: status.monitor.nextCheckAt,
-        lastDecision: status.monitor.lastDecision,
-        lastReason: status.monitor.lastReason,
-        lastError: status.lastError,
+/**
+ * Shared business procedures invoked by both Elysia REST routes and MCP tools.
+ */
+export const driveProcedures = {
+  loginQRCode: ({ signal }: ProcedureCallOptions) =>
+    runProcedure(async () => {
+      const bytes = await loginQRCode(signal);
+      return new File([Uint8Array.from(bytes)], "login-qrcode.png", {
+        type: "image/png",
       });
-    }
-    return makeRuntimeStatus({
-      process,
-      login: readLoginStateRaw(),
-      runningTasks: null,
-      tasksCheckedAt: null,
-      queue: getOperationQueue().status(),
-      idleForMs: 0,
-      config,
-      lastCheckAt: null,
-      nextCheckAt: null,
-      lastDecision: null,
-      lastReason: null,
-      lastError: null,
-    });
-  }),
+    }),
 
-  events: base.events.handler(async function* ({ signal }) {
-    // Merge every event source into one channel, then relay it out as SSE.
-    const merged = new Channel<ClientEvent>();
-    const unsubscribes = [
-      getOperationQueue().events.subscribe(
-        "change",
-        (e) => merged.push({ type: "queue", status: e.status }),
-      ),
-      getOperationQueue().events.subscribe(
-        "operation",
-        (e) =>
-          merged.push({ type: "operation", key: e.key ?? "", phase: e.phase }),
-      ),
-      sleeper.events.subscribe("decision", (e) => {
-        if (e.action === "none") return;
-        merged.push({
-          type: "monitor",
-          decision: e.action,
-          reason: e.reason,
-        });
-      }),
-      sleeper.events.subscribe(
-        "status",
-        (e) => merged.push({ type: "status", status: e.status }),
-      ),
-    ];
+  loginStatus: (
+    query: Parameters<typeof loginStatus>[0],
+    _opts?: ProcedureCallOptions,
+  ) => runProcedure(() => withDriveSession(() => loginStatus(query), { login: false })),
 
-    unsubscribes.push(processManager.events.subscribe("process", ({ state }) =>
-      merged.push({ type: "process", state, source: "server" })
-    ));
-    const onAbort = () => merged.close();
-    signal?.addEventListener("abort", onAbort, { once: true });
-    if (signal?.aborted) onAbort();
+  getAccount: (
+    query: Parameters<typeof getAccount>[0],
+    _opts?: ProcedureCallOptions,
+  ) => runProcedure(() => withDriveSession(() => getAccount(query))),
 
-    try {
-      while (true) {
-        const event = await merged.recv();
-        if (event === null) break;
-        yield event;
-      }
-    } finally {
-      merged.close();
-      for (const unsub of unsubscribes) unsub();
-      signal?.removeEventListener("abort", onAbort);
-    }
-  }),
+  listFiles: (
+    query: Parameters<typeof listFiles>[0],
+    _opts?: ProcedureCallOptions,
+  ) => runProcedure(() => withDriveSession(() => listFiles(query))),
 
-  loginQRCode: base.loginQRCode.handler(async ({ signal }) => {
-    const bytes = await loginQRCode(signal);
-    return new File([Uint8Array.from(bytes)], "login-qrcode.png", {
-      type: "image/png",
-    });
-  }),
+  getFile: (
+    query: Parameters<typeof getFile>[0],
+    _opts?: ProcedureCallOptions,
+  ) => runProcedure(() => withDriveSession(() => getFile(query))),
 
-  loginStatus: base.loginStatus.handler(({ input }) =>
-    withDriveSession(() => loginStatus(input.query), { login: false })
-  ),
-  getAccount: base.getAccount.handler(({ input }) =>
-    withDriveSession(() => getAccount(input.query))
-  ),
-  listFiles: base.listFiles.handler(({ input }) =>
-    withDriveSession(() => listFiles(input.query))
-  ),
-  getFile: base.getFile.handler(({ input }) =>
-    withDriveSession(() => getFile(input.query))
-  ),
-  startDownload: base.startDownload.handler(({ input, signal }) =>
-    withDriveSession(() => getOperationQueue().run(
-      "startDownload", { signal }, () => startDownload(input.body),
-    ))
-  ),
-  createDownloadLink: base.createDownloadLink.handler(
-    async ({ input, context, signal }) => {
+  startDownload: (
+    body: Parameters<typeof startDownload>[0],
+    opts?: ProcedureCallOptions,
+  ) =>
+    runProcedure(() =>
+      withDriveSession(() =>
+        getOperationQueue().run(
+          "startDownload",
+          { signal: opts?.signal },
+          () => startDownload(body),
+        )
+      )
+    ),
+
+  createDownloadLink: (
+    body: Parameters<typeof prepareDownloadLink>[0],
+    opts?: ProcedureCallOptions,
+  ) =>
+    runProcedure(async () => {
       const prepared = await withDriveSession(() =>
         getOperationQueue().run(
           "createDownloadLink",
-          { signal },
-          () => prepareDownloadLink(input.body),
+          { signal: opts?.signal },
+          () => prepareDownloadLink(body),
         )
       );
-      const origin = context.baseOrigin || resolveRequestBaseOrigin();
+      const origin = opts?.context?.baseOrigin || resolveRequestBaseOrigin();
       return {
         ...prepared,
         url: `${origin}${prepared.path}`,
       };
+    }),
+
+  listDownloads: (
+    query: Parameters<typeof listDownloads>[0],
+    _opts?: ProcedureCallOptions,
+  ) => runProcedure(() => withDriveSession(() => listDownloads(query))),
+
+  controlDownloads: (
+    body: Parameters<typeof controlDownloads>[0],
+    opts?: ProcedureCallOptions,
+  ) =>
+    runProcedure(() =>
+      withDriveSession(() =>
+        getOperationQueue().run(
+          "controlDownloads",
+          { signal: opts?.signal },
+          () => controlDownloads(body),
+        )
+      )
+    ),
+
+  listCloudTasks: (
+    query: Parameters<typeof listCloudTasks>[0],
+    _opts?: ProcedureCallOptions,
+  ) => runProcedure(() => withDriveSession(() => listCloudTasks(query))),
+
+  controlCloudTasks: (
+    body: Parameters<typeof controlCloudTasks>[0],
+    opts?: ProcedureCallOptions,
+  ) =>
+    runProcedure(() =>
+      withDriveSession(() =>
+        getOperationQueue().run(
+          "controlCloudTasks",
+          { signal: opts?.signal },
+          () => controlCloudTasks(body),
+        )
+      )
+    ),
+
+  saveShare: (
+    body: Parameters<typeof saveShare>[0],
+    opts?: ProcedureCallOptions,
+  ) =>
+    runProcedure(() =>
+      withDriveSession(() =>
+        getOperationQueue().run(
+          "saveShare",
+          { signal: opts?.signal },
+          () => saveShare(body),
+        )
+      )
+    ),
+
+  getShareImport: (
+    query: Parameters<typeof getShareImport>[0],
+    _opts?: ProcedureCallOptions,
+  ) => runProcedure(() => withDriveSession(() => getShareImport(query))),
+} as const;
+
+export const apiRoutes = new Elysia({ name: "quark-api" })
+  .onError(({ code, error, set }) => {
+    if (error instanceof AppError) {
+      set.status = error.status;
+      return { code: error.code, message: error.message };
+    }
+    if (code === "VALIDATION") {
+      set.status = 400;
+      return {
+        code: "BAD_REQUEST",
+        message: error instanceof Error ? error.message : "Validation failed",
+      };
+    }
+    if (code === "NOT_FOUND") {
+      set.status = 404;
+      return { code: "NOT_FOUND", message: "Not Found" };
+    }
+    const normalized = normalizeAppError(error);
+    set.status = normalized.status;
+    return { code: normalized.code, message: normalized.message };
+  })
+
+  // ── Runtime config & status ────────────────────────────────────────────────
+
+  .get(
+    clientContract.config.path,
+    () => runProcedure(() => getRuntimeConfig()),
+    {
+      response: clientContract.config.output,
+      detail: {
+        tags: ["Runtime"],
+        description: clientContract.config.description,
+      },
     },
-  ),
-  listDownloads: base.listDownloads.handler(({ input }) =>
-    withDriveSession(() => listDownloads(input.query))
-  ),
-  controlDownloads: base.controlDownloads.handler(({ input, signal }) =>
-    withDriveSession(() => getOperationQueue().run(
-      "controlDownloads", { signal }, () => controlDownloads(input.body),
-    ))
-  ),
-  listCloudTasks: base.listCloudTasks.handler(({ input }) =>
-    withDriveSession(() => listCloudTasks(input.query))
-  ),
-  controlCloudTasks: base.controlCloudTasks.handler(({ input, signal }) =>
-    withDriveSession(() => getOperationQueue().run(
-      "controlCloudTasks", { signal }, () => controlCloudTasks(input.body),
-    ))
-  ),
-  saveShare: base.saveShare.handler(({ input, signal }) =>
-    withDriveSession(() => getOperationQueue().run(
-      "saveShare", { signal }, () => saveShare(input.body),
-    ))
-  ),
-  getShareImport: base.getShareImport.handler(({ input }) =>
-    withDriveSession(() => getShareImport(input.query))
-  ),
+  )
 
-  manager: base.manager.router({
-    status: base.manager.status.handler(() => processManager.status()),
+  .patch(
+    clientContract.updateConfig.path,
+    ({ body }) => runProcedure(() => updateRuntimeConfig(body)),
+    {
+      body: clientContract.updateConfig.body,
+      response: clientContract.updateConfig.output,
+      detail: {
+        tags: ["Runtime"],
+        description: clientContract.updateConfig.description,
+      },
+    },
+  )
 
-    start: base.manager.start.handler(async () => {
-      await clearManualStop();
-      await clearLoggedOutStopMarker();
-      sleeper.clearDecision();
-      return await processManager.start();
-    }),
+  .get(
+    clientContract.status.path,
+    () =>
+      runProcedure(async () => {
+        const process = await processManager.status();
+        const status = (await sleeper.status()) ?? (await getSavedRuntimeStatus());
+        const config = await getRuntimeConfig();
+        if (status) {
+          const login =
+            process.state === "stopped" || process.state === "starting"
+              ? "unknown"
+              : readLoginStateRaw();
+          return makeRuntimeStatus({
+            process,
+            login,
+            runningTasks: status.tasks.running,
+            tasksCheckedAt: status.tasks.checkedAt,
+            queue: getOperationQueue().status(),
+            idleForMs: status.idleForMs,
+            config,
+            lastCheckAt: status.monitor.lastCheckAt,
+            nextCheckAt: status.monitor.nextCheckAt,
+            lastDecision: status.monitor.lastDecision,
+            lastReason: status.monitor.lastReason,
+            lastError: status.lastError,
+          });
+        }
+        return makeRuntimeStatus({
+          process,
+          login: readLoginStateRaw(),
+          runningTasks: null,
+          tasksCheckedAt: null,
+          queue: getOperationQueue().status(),
+          idleForMs: 0,
+          config,
+          lastCheckAt: null,
+          nextCheckAt: null,
+          lastDecision: null,
+          lastReason: null,
+          lastError: null,
+        });
+      }),
+    {
+      response: clientContract.status.output,
+      detail: {
+        tags: ["Runtime"],
+        description: clientContract.status.description,
+      },
+    },
+  )
 
-    stop: base.manager.stop.handler(async () => {
-      // An explicit stop must stick: without this marker the reconnect loop
-      // would wake Quark again within seconds.
-      await markManualStop();
-      return await processManager.stop();
-    }),
+  .get(
+    clientContract.events.path,
+    async function* ({ request }) {
+      const signal = request.signal;
+      const merged = new Channel<ClientEvent>();
+      const unsubscribes = [
+        getOperationQueue().events.subscribe(
+          "change",
+          (e) => merged.push({ type: "queue", status: e.status }),
+        ),
+        getOperationQueue().events.subscribe(
+          "operation",
+          (e) =>
+            merged.push({ type: "operation", key: e.key ?? "", phase: e.phase }),
+        ),
+        sleeper.events.subscribe("decision", (e) => {
+          if (e.action === "none") return;
+          merged.push({
+            type: "monitor",
+            decision: e.action,
+            reason: e.reason,
+          });
+        }),
+        sleeper.events.subscribe(
+          "status",
+          (e) => merged.push({ type: "status", status: e.status }),
+        ),
+        processManager.events.subscribe("process", ({ state }) =>
+          merged.push({ type: "process", state, source: "server" })
+        ),
+      ];
 
-    restart: base.manager.restart.handler(async () => {
-      await clearManualStop();
-      await clearLoggedOutStopMarker();
-      sleeper.clearDecision();
-      return await processManager.restart();
-    }),
+      const onAbort = () => merged.close();
+      signal.addEventListener("abort", onAbort, { once: true });
+      if (signal.aborted) onAbort();
 
-    minimize: base.manager.minimize.handler(() => processManager.minimize()),
+      try {
+        while (true) {
+          const event = await merged.recv();
+          if (event === null) break;
+          yield sse({ data: event });
+        }
+      } finally {
+        merged.close();
+        for (const unsub of unsubscribes) unsub();
+        signal.removeEventListener("abort", onAbort);
+      }
+    },
+    {
+      detail: {
+        tags: ["Runtime"],
+        description: clientContract.events.description,
+      },
+    },
+  )
 
-    restore: base.manager.restore.handler(() => processManager.restore()),
+  // ── Drive & Sign-in API ────────────────────────────────────────────────────
 
-    events: base.manager.events.handler(async function* ({ signal }) {
-      yield* streamManagerEvents(processManager, { signal });
-    }),
-  }),
-});
+  .get(
+    clientContract.loginQRCode.path,
+    async ({ request }) => {
+      const file = await driveProcedures.loginQRCode({ signal: request.signal });
+      return new Response(file, {
+        headers: {
+          "content-type": "image/png",
+          "content-disposition": 'inline; filename="login-qrcode.png"',
+          "cache-control": "no-store",
+        },
+      });
+    },
+    {
+      detail: {
+        tags: ["Auth"],
+        description: clientContract.loginQRCode.description,
+      },
+    },
+  )
+
+  .get(
+    clientContract.loginStatus.path,
+    ({ query }) => driveProcedures.loginStatus(query),
+    {
+      query: clientContract.loginStatus.query,
+      response: clientContract.loginStatus.output,
+      detail: {
+        tags: ["Auth"],
+        description: clientContract.loginStatus.description,
+      },
+    },
+  )
+
+  .get(
+    clientContract.getAccount.path,
+    ({ query }) => driveProcedures.getAccount(query),
+    {
+      query: clientContract.getAccount.query,
+      response: clientContract.getAccount.output,
+      detail: {
+        tags: ["Drive"],
+        description: clientContract.getAccount.description,
+      },
+    },
+  )
+
+  .get(
+    clientContract.listFiles.path,
+    ({ query }) => driveProcedures.listFiles(query),
+    {
+      query: clientContract.listFiles.query,
+      response: clientContract.listFiles.output,
+      detail: {
+        tags: ["Drive"],
+        description: clientContract.listFiles.description,
+      },
+    },
+  )
+
+  .get(
+    clientContract.getFile.path,
+    ({ query }) => driveProcedures.getFile(query),
+    {
+      query: clientContract.getFile.query,
+      response: clientContract.getFile.output,
+      detail: {
+        tags: ["Drive"],
+        description: clientContract.getFile.description,
+      },
+    },
+  )
+
+  .post(
+    clientContract.startDownload.path,
+    ({ body, request }) =>
+      driveProcedures.startDownload(body, { signal: request.signal }),
+    {
+      body: clientContract.startDownload.body,
+      response: clientContract.startDownload.output,
+      detail: {
+        tags: ["Downloads"],
+        description: clientContract.startDownload.description,
+      },
+    },
+  )
+
+  .post(
+    clientContract.createDownloadLink.path,
+    ({ body, request }) =>
+      driveProcedures.createDownloadLink(body, {
+        context: { baseOrigin: resolveRequestBaseOrigin(request) },
+        signal: request.signal,
+      }),
+    {
+      body: clientContract.createDownloadLink.body,
+      response: clientContract.createDownloadLink.output,
+      detail: {
+        tags: ["Downloads"],
+        description: clientContract.createDownloadLink.description,
+      },
+    },
+  )
+
+  .get(
+    clientContract.listDownloads.path,
+    ({ query }) => driveProcedures.listDownloads(query),
+    {
+      query: clientContract.listDownloads.query,
+      response: clientContract.listDownloads.output,
+      detail: {
+        tags: ["Downloads"],
+        description: clientContract.listDownloads.description,
+      },
+    },
+  )
+
+  .patch(
+    clientContract.controlDownloads.path,
+    ({ body, request }) =>
+      driveProcedures.controlDownloads(body, { signal: request.signal }),
+    {
+      body: clientContract.controlDownloads.body,
+      response: clientContract.controlDownloads.output,
+      detail: {
+        tags: ["Downloads"],
+        description: clientContract.controlDownloads.description,
+      },
+    },
+  )
+
+  .get(
+    clientContract.listCloudTasks.path,
+    ({ query }) => driveProcedures.listCloudTasks(query),
+    {
+      query: clientContract.listCloudTasks.query,
+      response: clientContract.listCloudTasks.output,
+      detail: {
+        tags: ["Cloud Tasks"],
+        description: clientContract.listCloudTasks.description,
+      },
+    },
+  )
+
+  .patch(
+    clientContract.controlCloudTasks.path,
+    ({ body, request }) =>
+      driveProcedures.controlCloudTasks(body, { signal: request.signal }),
+    {
+      body: clientContract.controlCloudTasks.body,
+      response: clientContract.controlCloudTasks.output,
+      detail: {
+        tags: ["Cloud Tasks"],
+        description: clientContract.controlCloudTasks.description,
+      },
+    },
+  )
+
+  .post(
+    clientContract.saveShare.path,
+    ({ body, request }) =>
+      driveProcedures.saveShare(body, { signal: request.signal }),
+    {
+      body: clientContract.saveShare.body,
+      response: clientContract.saveShare.output,
+      detail: {
+        tags: ["Shares"],
+        description: clientContract.saveShare.description,
+      },
+    },
+  )
+
+  .get(
+    clientContract.getShareImport.path,
+    ({ query }) => driveProcedures.getShareImport(query),
+    {
+      query: clientContract.getShareImport.query,
+      response: clientContract.getShareImport.output,
+      detail: {
+        tags: ["Shares"],
+        description: clientContract.getShareImport.description,
+      },
+    },
+  )
+
+  // ── Manager controls ───────────────────────────────────────────────────────
+
+  .get(
+    clientContract.manager.status.path,
+    () => runProcedure(() => processManager.status()),
+    {
+      response: clientContract.manager.status.output,
+      detail: {
+        tags: ["Manager"],
+        description: clientContract.manager.status.description,
+      },
+    },
+  )
+
+  .post(
+    clientContract.manager.start.path,
+    () =>
+      runProcedure(async () => {
+        await clearManualStop();
+        await clearLoggedOutStopMarker();
+        sleeper.clearDecision();
+        return await processManager.start();
+      }),
+    {
+      response: clientContract.manager.start.output,
+      detail: {
+        tags: ["Manager"],
+        description: clientContract.manager.start.description,
+      },
+    },
+  )
+
+  .post(
+    clientContract.manager.stop.path,
+    () =>
+      runProcedure(async () => {
+        // An explicit stop must stick: without this marker the reconnect loop
+        // would wake Quark again within seconds.
+        await markManualStop();
+        return await processManager.stop();
+      }),
+    {
+      response: clientContract.manager.stop.output,
+      detail: {
+        tags: ["Manager"],
+        description: clientContract.manager.stop.description,
+      },
+    },
+  )
+
+  .post(
+    clientContract.manager.restart.path,
+    () =>
+      runProcedure(async () => {
+        await clearManualStop();
+        await clearLoggedOutStopMarker();
+        sleeper.clearDecision();
+        return await processManager.restart();
+      }),
+    {
+      response: clientContract.manager.restart.output,
+      detail: {
+        tags: ["Manager"],
+        description: clientContract.manager.restart.description,
+      },
+    },
+  )
+
+  .post(
+    clientContract.manager.minimize.path,
+    () => runProcedure(() => processManager.minimize()),
+    {
+      response: clientContract.manager.minimize.output,
+      detail: {
+        tags: ["Manager"],
+        description: clientContract.manager.minimize.description,
+      },
+    },
+  )
+
+  .post(
+    clientContract.manager.restore.path,
+    () => runProcedure(() => processManager.restore()),
+    {
+      response: clientContract.manager.restore.output,
+      detail: {
+        tags: ["Manager"],
+        description: clientContract.manager.restore.description,
+      },
+    },
+  )
+
+  .get(
+    clientContract.manager.events.path,
+    async function* ({ request }) {
+      for await (const event of streamManagerEvents(processManager, {
+        signal: request.signal,
+      })) {
+        yield sse({ data: event });
+      }
+    },
+    {
+      detail: {
+        tags: ["Manager"],
+        description: clientContract.manager.events.description,
+      },
+    },
+  );

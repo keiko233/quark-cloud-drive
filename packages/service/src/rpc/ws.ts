@@ -1,19 +1,13 @@
-// WebSocket bridges for the two browser-facing streams.
-//
-// Bun upgrades at the *server* level: a route cannot hand back an upgraded
-// response the way `Deno.upgradeWebSocket` did, and the fetch handler must
-// return `undefined` for a successful upgrade — something a Hono handler
-// cannot express. So the bridges resolve their upstream before Hono sees the
-// request, and all per-connection state lives on `ws.data`.
+// Native Elysia/Bun WebSocket bridges for noVNC (/vnc/ws) and DevTools
+// (/devtools/ws/*). Per-connection state is keyed on the underlying
+// `Bun.ServerWebSocket` via a WeakMap so connections are collected immediately
+// once closed and frames bypass Elysia's JSON auto-serializer via `ws.raw.send`.
 
 import { connect as netConnect, type Socket } from "node:net";
-import { log } from "@quark/config";
-import { devtoolsWsData } from "./devtools.ts";
-import { vncWsData } from "./vnc.ts";
+import { CDP_PROXY_PORT, log, VNC_URL } from "@quark/config";
 import { vncProcessManager } from "./vnc-process.ts";
 
-export interface VncData {
-  kind: "vnc";
+interface VncState {
   hostname: string;
   port: number;
   tcp: Socket | null;
@@ -22,20 +16,30 @@ export interface VncData {
   closed: boolean;
 }
 
-export interface DevtoolsData {
-  kind: "devtools";
+interface DevtoolsState {
   url: string;
   upstream: WebSocket | null;
-  /** Frames received before the upstream socket opened. */
   pending: Array<string | Uint8Array>;
   closed: boolean;
 }
 
-export type WsData = VncData | DevtoolsData;
+interface RawSocketLike {
+  send(data: string | Uint8Array | ArrayBuffer): unknown;
+  close(): void;
+}
 
+interface ElysiaWsLike {
+  readonly raw: RawSocketLike;
+  readonly data: {
+    readonly params?: Record<string, string>;
+  };
+}
+
+const vncStates = new WeakMap<object, VncState>();
+const devtoolsStates = new WeakMap<object, DevtoolsState>();
 const textEncoder = new TextEncoder();
 
-function toUint8(message: Uint8Array | ArrayBuffer): Uint8Array {
+function toUint8(message: unknown): Uint8Array {
   if (message instanceof Uint8Array) {
     return new Uint8Array(
       message.buffer,
@@ -43,163 +47,215 @@ function toUint8(message: Uint8Array | ArrayBuffer): Uint8Array {
       message.byteLength,
     );
   }
-  return new Uint8Array(message);
+  if (message instanceof ArrayBuffer) {
+    return new Uint8Array(message);
+  }
+  if (typeof message === "string") {
+    return textEncoder.encode(message);
+  }
+  return textEncoder.encode(JSON.stringify(message));
 }
 
-/** Tear down whatever the connection owns, without closing the socket itself. */
-function teardown(data: WsData): void {
-  if (data.closed) return;
-  data.closed = true;
-  if (data.kind === "vnc") {
-    data.pending.length = 0;
-    try {
-      data.tcp?.destroy();
-    } catch {
-      // already closed
-    }
-    const release = data.releaseVnc;
-    data.releaseVnc = null;
-    release?.();
-  } else {
-    try {
-      data.upstream?.close();
-    } catch {
-      // already closed
-    }
+function resolveVncTarget(): { hostname: string; port: number } {
+  try {
+    const url = new URL(VNC_URL);
+    const port = url.port ? Number(url.port) : 5900;
+    return { hostname: url.hostname, port };
+  } catch {
+    log.warn(`VNC_URL invalid (${VNC_URL}), falling back to server:5900`);
+    return { hostname: "server", port: 5900 };
   }
 }
 
-/** Tear down and close the client side (what the old `close()` closure did). */
-function closeAll(ws: Bun.ServerWebSocket<WsData>): void {
-  teardown(ws.data);
+function teardownVnc(state: VncState): void {
+  if (state.closed) return;
+  state.closed = true;
+  state.pending.length = 0;
   try {
-    ws.close();
+    state.tcp?.destroy();
+  } catch {
+    // already closed
+  }
+  const release = state.releaseVnc;
+  state.releaseVnc = null;
+  release?.();
+}
+
+function teardownDevtools(state: DevtoolsState): void {
+  if (state.closed) return;
+  state.closed = true;
+  state.pending.length = 0;
+  try {
+    state.upstream?.close();
   } catch {
     // already closed
   }
 }
 
-/** noVNC: raw RFB over binary WS frames, bridged to the VNC TCP port. */
-function openVnc(ws: Bun.ServerWebSocket<VncData>): void {
-  const data = ws.data;
-  void (async () => {
-    try {
-      const release = await vncProcessManager.acquire(data.hostname, data.port);
-      if (data.closed) {
-        release();
+export const vncWsHandlers = {
+  open(ws: ElysiaWsLike): void {
+    const { hostname, port } = resolveVncTarget();
+    const state: VncState = {
+      hostname,
+      port,
+      tcp: null,
+      pending: [],
+      releaseVnc: null,
+      closed: false,
+    };
+    vncStates.set(ws.raw, state);
+
+    const closeAll = () => {
+      teardownVnc(state);
+      try {
+        ws.raw.close();
+      } catch {
+        // already closed
+      }
+    };
+
+    void (async () => {
+      try {
+        const release = await vncProcessManager.acquire(hostname, port);
+        if (state.closed) {
+          release();
+          return;
+        }
+        state.releaseVnc = release;
+      } catch (error) {
+        log.error(`on-demand x11vnc start failed: ${error}`);
+        closeAll();
         return;
       }
-      data.releaseVnc = release;
-    } catch (error) {
-      log.error(`on-demand x11vnc start failed: ${error}`);
-      closeAll(ws);
-      return;
-    }
 
-    const socket = netConnect({ host: data.hostname, port: data.port });
-
-    socket.on("connect", () => {
-      if (data.closed) {
-        socket.destroy();
-        return;
-      }
-      data.tcp = socket;
-      for (const frame of data.pending) {
-        socket.write(frame);
-      }
-      data.pending.length = 0;
-    });
-    socket.on("data", (chunk: Uint8Array) => {
-      if (data.closed) return;
-      try {
-        ws.send(
-          new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength),
-        );
-      } catch {
-        closeAll(ws);
-      }
-    });
-    socket.on("error", (error) => {
-      log.error(`vnc proxy connect failed: ${error}`);
-      closeAll(ws);
-    });
-    socket.on("close", () => closeAll(ws));
-  })();
-}
-
-/** DevTools: WS→WS relay onto the CDP proxy. */
-function openDevtools(ws: Bun.ServerWebSocket<DevtoolsData>): void {
-  const data = ws.data;
-  let upstream: WebSocket;
-  try {
-    upstream = new WebSocket(data.url);
-  } catch (error) {
-    log.error(`devtools upstream ws connect failed: ${error}`);
-    closeAll(ws);
-    return;
-  }
-  data.upstream = upstream;
-  upstream.binaryType = "arraybuffer";
-  upstream.onopen = () => {
-    for (const frame of data.pending) {
-      try {
-        upstream.send(frame);
-      } catch {
-        // connection torn down while flushing
-      }
-    }
-    data.pending.length = 0;
-  };
-  upstream.onmessage = (event) => {
-    if (data.closed) return;
-    try {
-      ws.send(event.data as string | ArrayBuffer);
-    } catch {
-      closeAll(ws);
-    }
-  };
-  upstream.onclose = () => closeAll(ws);
-  upstream.onerror = () => closeAll(ws);
-}
-
-/** Server-level handler shared by every upgrade. */
-export const websocket: Bun.WebSocketHandler<WsData> = {
-  open(ws) {
-    if (ws.data.kind === "vnc") openVnc(ws as Bun.ServerWebSocket<VncData>);
-    else openDevtools(ws as Bun.ServerWebSocket<DevtoolsData>);
+      const socket = netConnect({ host: hostname, port });
+      socket.on("connect", () => {
+        if (state.closed) {
+          socket.destroy();
+          return;
+        }
+        state.tcp = socket;
+        for (const frame of state.pending) {
+          socket.write(frame);
+        }
+        state.pending.length = 0;
+      });
+      socket.on("data", (chunk: Uint8Array) => {
+        if (state.closed) return;
+        try {
+          ws.raw.send(
+            new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength),
+          );
+        } catch {
+          closeAll();
+        }
+      });
+      socket.on("error", (error) => {
+        log.error(`vnc proxy connect failed: ${error}`);
+        closeAll();
+      });
+      socket.on("close", closeAll);
+    })();
   },
-  message(ws, message) {
-    const data = ws.data;
-    if (data.closed) return;
-    if (data.kind === "vnc") {
-      const payload = typeof message === "string"
-        ? textEncoder.encode(message)
-        : toUint8(message);
-      if (!data.tcp) {
-        data.pending.push(payload);
-        return;
-      }
-      data.tcp.write(payload);
+
+  message(ws: ElysiaWsLike, message: unknown): void {
+    const state = vncStates.get(ws.raw);
+    if (!state || state.closed) return;
+    const payload = toUint8(message);
+    if (!state.tcp) {
+      state.pending.push(payload);
       return;
     }
-    const frame = typeof message === "string" ? message : toUint8(message);
-    const upstream = data.upstream;
+    state.tcp.write(payload);
+  },
+
+  close(ws: ElysiaWsLike): void {
+    const state = vncStates.get(ws.raw);
+    if (state) teardownVnc(state);
+  },
+};
+
+export const devtoolsWsHandlers = {
+  open(ws: ElysiaWsLike): void {
+    const wildcard = ws.data.params?.["*"] ?? "";
+    const path = wildcard ? `/${wildcard.replace(/^\/+/, "")}` : "/";
+    const state: DevtoolsState = {
+      url: `ws://127.0.0.1:${CDP_PROXY_PORT}${path}`,
+      upstream: null,
+      pending: [],
+      closed: false,
+    };
+    devtoolsStates.set(ws.raw, state);
+
+    const closeAll = () => {
+      teardownDevtools(state);
+      try {
+        ws.raw.close();
+      } catch {
+        // already closed
+      }
+    };
+
+    let upstream: WebSocket;
+    try {
+      upstream = new WebSocket(state.url);
+    } catch (error) {
+      log.error(`devtools upstream ws connect failed: ${error}`);
+      closeAll();
+      return;
+    }
+    state.upstream = upstream;
+    upstream.binaryType = "arraybuffer";
+    upstream.onopen = () => {
+      for (const frame of state.pending) {
+        try {
+          upstream.send(frame);
+        } catch {
+          // connection torn down while flushing
+        }
+      }
+      state.pending.length = 0;
+    };
+    upstream.onmessage = (event) => {
+      if (state.closed) return;
+      try {
+        ws.raw.send(event.data as string | ArrayBuffer);
+      } catch {
+        closeAll();
+      }
+    };
+    upstream.onclose = closeAll;
+    upstream.onerror = closeAll;
+  },
+
+  message(ws: ElysiaWsLike, message: unknown): void {
+    const state = devtoolsStates.get(ws.raw);
+    if (!state || state.closed) return;
+    const frame =
+      typeof message === "string"
+        ? message
+        : message instanceof Uint8Array || message instanceof ArrayBuffer
+        ? toUint8(message)
+        : JSON.stringify(message);
+    const upstream = state.upstream;
     if (upstream && upstream.readyState === WebSocket.OPEN) {
       try {
         upstream.send(frame);
       } catch {
-        closeAll(ws);
+        teardownDevtools(state);
+        try {
+          ws.raw.close();
+        } catch {
+          // already closed
+        }
       }
     } else {
-      data.pending.push(frame);
+      state.pending.push(frame);
     }
   },
-  close(ws) {
-    teardown(ws.data);
+
+  close(ws: ElysiaWsLike): void {
+    const state = devtoolsStates.get(ws.raw);
+    if (state) teardownDevtools(state);
   },
 };
-
-/** Resolve the upstream for a request, or null when it is not a WS route. */
-export function resolveUpgrade(req: Request): WsData | null {
-  return vncWsData(req) ?? devtoolsWsData(req);
-}

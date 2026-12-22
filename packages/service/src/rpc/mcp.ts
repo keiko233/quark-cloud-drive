@@ -1,15 +1,11 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import {
-  type AnyProcedure,
-  call,
-  isProcedure,
-  ORPCError,
-} from "@orpc/server";
+import { AppError } from "@quark/contract";
+import { clientContract, type RouteContractSpec } from "@quark/contract/client";
 import { z } from "zod";
 import { resolveRequestBaseOrigin } from "./context.ts";
-import { clientRouter } from "./router.ts";
+import { driveProcedures, type ProcedureCallOptions } from "./router.ts";
 
 const instructions = [
   "Use list_files to find a Quark fid (root: 0). Use login_qr_code if sign-in is required.",
@@ -21,100 +17,113 @@ const instructions = [
 ].join("\n");
 
 function snake(name: string): string {
-  return name.replace(/([a-z0-9])([A-Z])/g, "$1_$2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2").toLowerCase();
+  return name
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
+    .toLowerCase();
 }
 
-/** MCP flattens a procedure's one input envelope and omits REST's raw option. */
-function toolInput(schema: unknown) {
-  if (schema === undefined) {
-    return { schema: z.strictObject({}), wrap: () => undefined };
+/** MCP flattens a procedure's query/body schema and omits REST's `raw` option. */
+function buildToolInputSchema(spec: RouteContractSpec): z.ZodObject<z.ZodRawShape> {
+  const source = spec.body ?? spec.query;
+  if (!source) return z.strictObject({});
+  if (!(source instanceof z.ZodObject)) {
+    throw new Error(`Expected ZodObject input schema for ${spec.path}`);
   }
-  if (!(schema instanceof z.ZodObject)) throw new Error("Expected a tool input object");
-  const keys = Object.keys(schema.shape);
-  const key = keys[0];
-  if (keys.length !== 1 || (key !== "query" && key !== "body")) {
-    throw new Error("Expected a single query or body for a tool");
-  }
-  const nested = schema.shape[key];
-  const object = nested instanceof z.ZodOptional ? nested.unwrap() : nested;
-  if (!(object instanceof z.ZodObject)) throw new Error("Expected a tool arguments object");
-  const { raw: _raw, ...shape } = object.shape;
-  return {
-    schema: z.strictObject(shape),
-    wrap: (args: Record<string, unknown>) => ({ [key]: args }),
-  };
+  const { raw: _raw, ...shape } = source.shape;
+  return z.strictObject(shape);
 }
+
+type DriveProcedureKey = keyof typeof driveProcedures;
 
 interface CachedMcpToolDescriptor {
   readonly name: string;
-  readonly description: string | undefined;
+  readonly description: string;
   readonly inputSchema: z.ZodObject<z.ZodRawShape>;
   readonly annotations: { readonly readOnlyHint: boolean };
-  readonly wrap: (args: Record<string, unknown>) => unknown;
-  readonly procedure: AnyProcedure;
+  readonly invoke: (
+    args: Record<string, unknown>,
+    opts: ProcedureCallOptions,
+  ) => Promise<unknown>;
 }
 
 const MCP_TOOL_DESCRIPTORS: readonly CachedMcpToolDescriptor[] = (() => {
   const descriptors: CachedMcpToolDescriptor[] = [];
-  for (const [key, procedure] of Object.entries(clientRouter)) {
-    if (!isProcedure(procedure)) continue;
-    const def = procedure["~orpc"];
-    if (!(def.meta as { mcp?: { tool?: boolean } } | undefined)?.mcp?.tool) continue;
+  for (const key of Object.keys(driveProcedures) as DriveProcedureKey[]) {
+    const spec = clientContract[key] as RouteContractSpec;
+    if (!spec.mcp?.tool) continue;
 
-    const input = toolInput(def.inputSchema);
+    const inputSchema = buildToolInputSchema(spec);
+    const handler = driveProcedures[key] as (
+      input: unknown,
+      opts?: ProcedureCallOptions,
+    ) => Promise<unknown>;
+
     descriptors.push({
       name: snake(key),
-      description: def.route.description,
-      inputSchema: input.schema,
+      description: spec.description,
+      inputSchema,
       annotations: {
-        readOnlyHint:
-          (def.route.method === "GET" && key !== "loginQRCode") ||
-          key === "createDownloadLink",
+        readOnlyHint: spec.mcp.readOnlyHint ?? (spec.method === "GET"),
       },
-      wrap: input.wrap,
-      procedure,
+      invoke: (args, opts) =>
+        spec.body || spec.query
+          ? handler(args, opts)
+          : (handler as (opts: ProcedureCallOptions) => Promise<unknown>)(opts),
     });
   }
   return descriptors;
 })();
 
 function createMcpServer(baseOrigin: string): McpServer {
-  const mcp = new McpServer({ name: "quark-cloud-drive", version: "2.0.0" }, { instructions });
+  const mcp = new McpServer(
+    { name: "quark-cloud-drive", version: "2.0.0" },
+    { instructions },
+  );
 
   for (const descriptor of MCP_TOOL_DESCRIPTORS) {
-    mcp.registerTool(descriptor.name, {
-      description: descriptor.description,
-      inputSchema: descriptor.inputSchema,
-      annotations: descriptor.annotations,
-    }, async (args: Record<string, unknown>, { signal }: { signal: AbortSignal }): Promise<CallToolResult> => {
-      try {
-        const result: unknown = await call(
-          descriptor.procedure,
-          descriptor.wrap(args) as never,
-          { context: { baseOrigin }, signal },
-        );
-        if (result instanceof File) {
-          return { content: [{
-            type: "image",
-            data: Buffer.from(await result.arrayBuffer()).toString("base64"),
-            mimeType: result.type || "image/png",
-          }] };
+    mcp.registerTool(
+      descriptor.name,
+      {
+        description: descriptor.description,
+        inputSchema: descriptor.inputSchema,
+        annotations: descriptor.annotations,
+      },
+      async (
+        args: Record<string, unknown>,
+        { signal }: { signal: AbortSignal },
+      ): Promise<CallToolResult> => {
+        try {
+          const result: unknown = await descriptor.invoke(args, {
+            context: { baseOrigin },
+            signal,
+          });
+          if (result instanceof File) {
+            return {
+              content: [{
+                type: "image",
+                data: Buffer.from(await result.arrayBuffer()).toString("base64"),
+                mimeType: result.type || "image/png",
+              }],
+            };
+          }
+          return {
+            content: [{ type: "text", text: JSON.stringify(result) }],
+            structuredContent: result as Record<string, unknown>,
+          };
+        } catch (error) {
+          const code = error instanceof AppError
+            ? error.code
+            : "INTERNAL_SERVER_ERROR";
+          const message = error instanceof Error ? error.message : String(error);
+          return {
+            isError: true,
+            content: [{ type: "text", text: `${code}: ${message}` }],
+            structuredContent: { code, message },
+          };
         }
-        return {
-          content: [{ type: "text", text: JSON.stringify(result) }],
-          structuredContent: result as Record<string, unknown>,
-        };
-      } catch (error) {
-        const code = error instanceof ORPCError ? error.code : "INTERNAL_SERVER_ERROR";
-        const message = error instanceof Error ? error.message : String(error);
-        return {
-          isError: true,
-          content: [{ type: "text", text: `${code}: ${message}` }],
-          structuredContent: { code, message },
-        };
-      }
-    });
+      },
+    );
   }
   return mcp;
 }
@@ -125,7 +134,9 @@ export async function handleMcpRequest(request: Request): Promise<Response> {
     return new Response(null, { status: 405, headers: { Allow: "POST" } });
   }
   const baseOrigin = resolveRequestBaseOrigin(request);
-  const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
+  const transport = new WebStandardStreamableHTTPServerTransport({
+    enableJsonResponse: true,
+  });
   const server = createMcpServer(baseOrigin);
   await server.connect(transport);
   try {

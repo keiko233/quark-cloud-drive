@@ -8,7 +8,7 @@ import {
 
 describe("noVNC surface", () => {
   test("serves the bundled client entry page", async () => {
-    const response = await vncApp.request("/vnc/vnc_lite.html");
+    const response = await vncApp.handle(new Request("http://localhost/vnc/vnc_lite.html"));
 
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toStartWith("text/html");
@@ -21,9 +21,9 @@ describe("noVNC surface", () => {
   });
 
   test("serves noVNC core and vendor assets from the package", async () => {
-    const core = await vncApp.request("/vnc/core/rfb.js");
-    const vendor = await vncApp.request(
-      "/vnc/vendor/pako/lib/zlib/inflate.js",
+    const core = await vncApp.handle(new Request("http://localhost/vnc/core/rfb.js"));
+    const vendor = await vncApp.handle(
+      new Request("http://localhost/vnc/vendor/pako/lib/zlib/inflate.js"),
     );
 
     expect(core.status).toBe(200);
@@ -36,7 +36,7 @@ describe("noVNC surface", () => {
   });
 
   test("rejects paths outside the noVNC asset root", async () => {
-    const response = await vncApp.request("/vnc/%2e%2e/package.json");
+    const response = await vncApp.handle(new Request("http://localhost/vnc/%2e%2e/package.json"));
 
     expect(response.status).toBe(404);
   });

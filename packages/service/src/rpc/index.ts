@@ -1,29 +1,38 @@
-// @quark/service — Hono + oRPC OpenAPI surface (REST + MCP + stream proxy + noVNC).
+// @quark/service — Elysia + OpenAPI surface (REST + SSE + MCP + stream proxy + noVNC + DevTools).
 
-import { Hono } from "hono";
-import { onError } from "@orpc/server";
-import { OpenAPIHandler } from "@orpc/openapi/fetch";
-import { OpenAPIReferencePlugin } from "@orpc/openapi/plugins";
-import { ZodToJsonSchemaConverter } from "@orpc/zod/zod4";
-import { SERVER_PORT } from "@quark/config";
-import { log } from "@quark/config";
-import { resolveRequestBaseOrigin } from "./context.ts";
+import { Elysia } from "elysia";
+import { openapi } from "@elysiajs/openapi";
+import { z } from "zod";
+import { log, SERVER_PORT } from "@quark/config";
+import { kvStore } from "@quark/drive";
 import {
-  downloadProxyApp,
-  type DownloadProxyBindings,
+  type BunTimeoutCapableServer,
+  createDownloadProxyApp,
 } from "./download-proxy.ts";
-import { clientRouter } from "./router.ts";
+import { apiRoutes } from "./router.ts";
 import { handleMcpRequest } from "./mcp.ts";
 import { vncApp } from "./vnc.ts";
 import { devtoolsApp } from "./devtools.ts";
-import { resolveUpgrade, websocket } from "./ws.ts";
-import { kvStore } from "@quark/drive";
 
-const handler = new OpenAPIHandler(clientRouter, {
-  plugins: [
-    new OpenAPIReferencePlugin({
-      schemaConverters: [new ZodToJsonSchemaConverter()],
-      specGenerateOptions: {
+let activeServer: BunTimeoutCapableServer | null = null;
+
+export const app = new Elysia({
+  name: "quark-cloud-drive",
+  serve: {
+    idleTimeout: 120,
+    maxRequestBodySize: 2 * 1024 * 1024,
+    development: process.env.QUARK_DEV === "1",
+  },
+})
+  .use(
+    openapi({
+      path: "/",
+      specPath: "/spec.json",
+      mapJsonSchema: {
+        zod: (schema: z.ZodType) =>
+          z.toJSONSchema(schema, { unrepresentable: "any", io: "input" }),
+      },
+      documentation: {
         info: {
           title: "Quark Cloud Drive API",
           version: "2.0.0",
@@ -33,66 +42,42 @@ const handler = new OpenAPIHandler(clientRouter, {
         },
       },
     }),
-  ],
-  interceptors: [
-    onError((error) => {
-      log.error("oRPC error:", error);
-    }),
-  ],
-});
+  )
+  .get(
+    "/healthz",
+    () =>
+      new Response('{"ok":true}', {
+        headers: { "content-type": "application/json; charset=utf-8" },
+      }),
+    { detail: { hide: true } },
+  )
+  // Internal ops: recently recorded task history (read-only convenience for debugging/ops).
+  .get(
+    "/history",
+    async () => {
+      const tasks = await kvStore.listTasks(50);
+      return { tasks };
+    },
+    { detail: { hide: true } },
+  )
+  // Zero-disk signed HTTP/Range streaming proxy (`/dl/:token/:filename`).
+  .use(createDownloadProxyApp(() => activeServer))
+  // MCP over Streamable HTTP (stateless WebStandard transport).
+  .all("/mcp", ({ request }) => handleMcpRequest(request), {
+    detail: { hide: true },
+  })
+  // noVNC page + native Bun WebSocket→VNC TCP bridge.
+  .use(vncApp)
+  // Chrome DevTools page + native Bun WebSocket→CDP proxy bridge.
+  .use(devtoolsApp)
+  // Contracted REST + SSE API surface.
+  .use(apiRoutes);
 
-export const app = new Hono<{ Bindings: DownloadProxyBindings }>();
-
-app.get("/healthz", (c) => c.json({ ok: true }));
-
-// Internal ops: recently recorded task history (not part of the oRPC contract
-// — read-only convenience for debugging/ops).
-app.get("/history", async (c) => {
-  const tasks = await kvStore.listTasks(50);
-  return c.json({ tasks });
-});
-
-// Zero-disk signed HTTP/Range streaming proxy (`/dl/:token/:filename`).
-app.route("/", downloadProxyApp);
-
-// MCP over Streamable HTTP (stateless WebStandard transport).
-app.all("/mcp", (c) => handleMcpRequest(c.req.raw));
-
-// noVNC page + WebSocket→VNC proxy (server only exposes the raw VNC port).
-app.route("/", vncApp);
-
-// Chrome DevTools page + WebSocket bridge to the CDP proxy (server:9223).
-app.route("/", devtoolsApp);
-
-app.use("/*", async (c, next) => {
-  const { matched, response } = await handler.handle(c.req.raw, {
-    context: { baseOrigin: resolveRequestBaseOrigin(c.req.raw) },
-  });
-  if (matched) {
-    // Every business procedure answers with plain JSON. The only streams left
-    // are the `/events` and `/manager/events` SSE buses, which pass through.
-    return c.newResponse(response.body, response);
-  }
-  await next();
-});
+export type App = typeof app;
 
 export function startService(): void {
-  Bun.serve({
-    port: SERVER_PORT,
-    idleTimeout: 120,
-    // The two WebSocket bridges upgrade before Hono: Bun needs `undefined`
-    // back from the fetch handler for a successful upgrade, which a Hono
-    // handler cannot express.
-    fetch(req, server) {
-      const data = resolveUpgrade(req);
-      if (data) {
-        if (server.upgrade(req, { data })) return undefined;
-        return new Response("websocket upgrade failed", { status: 400 });
-      }
-      return app.fetch(req, { server });
-    },
-    websocket,
-  });
+  app.listen(SERVER_PORT);
+  activeServer = app.server;
   log.info(
     `API listening on http://localhost:${SERVER_PORT} (manager: /manager)`,
   );

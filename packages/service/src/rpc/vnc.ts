@@ -8,12 +8,12 @@
 //
 // Page entry: /vnc/vnc_lite.html?path=vnc/ws  (same origin as the WS proxy).
 
-import { Hono } from "hono";
+import { Elysia } from "elysia";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve, sep } from "node:path";
 import { log, NOVNC_STATIC_DIR, VNC_URL } from "@quark/config";
-import type { VncData } from "./ws.ts";
+import { vncWsHandlers } from "./ws.ts";
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -129,73 +129,73 @@ function noVncRoot(): NoVncRoot | null {
 
 /** Resolve a request path inside the asset root, rejecting traversal. */
 function assetPath(root: string, rel: string): string | null {
-  const filePath = resolve(root, rel);
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rel);
+  } catch {
+    return null;
+  }
+  const filePath = resolve(root, decoded);
   const prefix = root.endsWith(sep) ? root : `${root}${sep}`;
   return filePath.startsWith(prefix) ? filePath : null;
 }
 
-function resolveVncTarget(): { hostname: string; port: number } {
-  try {
-    const url = new URL(VNC_URL);
-    const port = url.port ? Number(url.port) : 5900;
-    return { hostname: url.hostname, port };
-  } catch {
-    log.warn(`VNC_URL invalid (${VNC_URL}), falling back to server:5900`);
-    return { hostname: "server", port: 5900 };
-  }
-}
-
-export const vncApp = new Hono();
-
-// Entry page redirect: /vnc -> the lite client wired to our WS proxy.
-vncApp.get("/vnc", (c) => c.redirect("/vnc/vnc_lite.html?path=vnc/ws"));
-
-/**
- * WebSocket → TCP bridge for noVNC (raw RFB over binary WS frames).
- *
- * Resolved before Hono: a successful Bun upgrade must leave the fetch handler
- * returning `undefined`, and it also keeps /vnc/ws ahead of the /vnc/* static
- * catch-all without relying on route order.
- */
-export function vncWsData(req: Request): VncData | null {
-  if (new URL(req.url).pathname !== "/vnc/ws") return null;
-  const { hostname, port } = resolveVncTarget();
-  return {
-    kind: "vnc",
-    hostname,
-    port,
-    tcp: null,
-    pending: [],
-    releaseVnc: null,
-    closed: false,
-  };
-}
-
-// Static noVNC assets: the bundled package, or NOVNC_STATIC_DIR when set.
-vncApp.get("/vnc/*", async (c) => {
-  const rel = c.req.path.slice("/vnc/".length);
-  const normalized = rel.replace(/^\/+/, "");
-  const root = noVncRoot();
-  if (!root) return c.text("noVNC assets unavailable", 503);
-  if (
-    root.bundled &&
-    (normalized === "" || normalized === "index.html" ||
-      normalized === "vnc_lite.html")
-  ) {
-    return c.html(LITE_PAGE);
-  }
-  const filePath = assetPath(root.dir, normalized);
-  if (!filePath) return c.text("not found", 404);
-  try {
-    const data = new Uint8Array(await readFile(filePath));
-    const ext = filePath.slice(filePath.lastIndexOf(".")).toLowerCase();
-    return c.body(data, 200, {
-      "Content-Type": MIME[ext] ?? "application/octet-stream",
-    });
-  } catch {
-    return c.text("not found", 404);
-  }
-});
+export const vncApp = new Elysia({ name: "vnc" })
+  // Entry page redirect: /vnc -> the lite client wired to our WS proxy.
+  .get(
+    "/vnc",
+    ({ redirect }) => redirect("/vnc/vnc_lite.html?path=vnc/ws"),
+    { detail: { hide: true } },
+  )
+  // Native Bun WebSocket -> VNC TCP bridge.
+  .ws("/vnc/ws", {
+    parse: () => undefined,
+    open(ws) {
+      vncWsHandlers.open(ws);
+    },
+    message(ws, message) {
+      vncWsHandlers.message(ws, message);
+    },
+    close(ws) {
+      vncWsHandlers.close(ws);
+    },
+  })
+  // Static noVNC assets: the bundled package, or NOVNC_STATIC_DIR when set.
+  .get(
+    "/vnc/*",
+    async ({ params }) => {
+      const normalized = (params["*"] ?? "").replace(/^\/+/, "");
+      const root = noVncRoot();
+      if (!root) {
+        return new Response("noVNC assets unavailable", { status: 503 });
+      }
+      if (
+        root.bundled &&
+        (normalized === "" ||
+          normalized === "index.html" ||
+          normalized === "vnc_lite.html")
+      ) {
+        return new Response(LITE_PAGE, {
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      }
+      const filePath = assetPath(root.dir, normalized);
+      if (!filePath) return new Response("not found", { status: 404 });
+      try {
+        const data = new Uint8Array(await readFile(filePath));
+        const ext = filePath.slice(filePath.lastIndexOf(".")).toLowerCase();
+        return new Response(data, {
+          status: 200,
+          headers: {
+            "content-type": MIME[ext] ?? "application/octet-stream",
+          },
+        });
+      } catch {
+        return new Response("not found", { status: 404 });
+      }
+    },
+    { detail: { hide: true } },
+  );
 
 log.debug(
   `noVNC page: /vnc (VNC → ${VNC_URL}, assets: ${

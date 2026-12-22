@@ -1,6 +1,5 @@
 import assert, { deepStrictEqual as assertEquals } from "node:assert/strict";
 import { test } from "bun:test";
-import { OpenAPIHandler } from "@orpc/openapi/fetch";
 import {
   type CdpBrowser,
   clearDownloadTargetCache,
@@ -9,9 +8,7 @@ import {
   setBrowser,
 } from "@quark/drive";
 import { handleMcpRequest } from "./mcp.ts";
-import { clientRouter } from "./router.ts";
-
-const rest = new OpenAPIHandler(clientRouter);
+import { app } from "./index.ts";
 
 async function mcp(method: string, params?: object) {
   const response = await handleMcpRequest(new Request("http://quark.local:3000/mcp", {
@@ -34,14 +31,13 @@ function tool(name: string, args: object) {
 }
 
 async function http(path: string, body?: object) {
-  const result = await rest.handle(new Request(`http://localhost${path}`, body ? {
+  const response = await app.handle(new Request(`http://localhost:3000${path}`, body ? {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
-  } : undefined), { context: { baseOrigin: "http://localhost:3000" } });
-  assert(result.matched, `no REST route for ${path}`);
-  assertEquals(result.response.status, 200);
-  return result.response.json();
+  } : undefined));
+  assertEquals(response.status, 200);
+  return response.json();
 }
 
 test("MCP exposes only drive tools with flat arguments; the URL-only v1 REST route is gone", async () => {
@@ -79,8 +75,20 @@ test("MCP exposes only drive tools with flat arguments; the URL-only v1 REST rou
   );
   assertEquals(linkTool.inputSchema.required, ["fid"]);
 
-  const old = await rest.handle(new Request("http://localhost/download-file?fid=1"), { context: {} });
-  assertEquals(old.matched, false);
+  const old = await app.handle(new Request("http://localhost/download-file?fid=1"));
+  assertEquals(old.status, 404);
+
+  const health = await app.handle(new Request("http://localhost/healthz"));
+  assertEquals(health.status, 200);
+  assertEquals(await health.json(), { ok: true });
+
+  const specRes = await app.handle(new Request("http://localhost/spec.json"));
+  assertEquals(specRes.status, 200);
+  const spec = await specRes.json() as { info?: { title?: string }; paths?: Record<string, unknown> };
+  assertEquals(spec.info?.title, "Quark Cloud Drive API");
+  assert(spec.paths?.["/files"], "OpenAPI spec missing /files");
+  assert(spec.paths?.["/downloads/links"], "OpenAPI spec missing /downloads/links");
+  assert(spec.paths?.["/manager/status"], "OpenAPI spec missing /manager/status");
   const invalid = await tool("start_download", { query: { fid: "wrong-shape" } });
   assertEquals(invalid.isError, true);
 });

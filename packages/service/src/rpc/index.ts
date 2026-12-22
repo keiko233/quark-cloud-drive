@@ -1,4 +1,4 @@
-// @quark/service — Hono + oRPC OpenAPI surface (REST + MCP + noVNC).
+// @quark/service — Hono + oRPC OpenAPI surface (REST + MCP + stream proxy + noVNC).
 
 import { Hono } from "hono";
 import { onError } from "@orpc/server";
@@ -7,6 +7,11 @@ import { OpenAPIReferencePlugin } from "@orpc/openapi/plugins";
 import { ZodToJsonSchemaConverter } from "@orpc/zod/zod4";
 import { SERVER_PORT } from "@quark/config";
 import { log } from "@quark/config";
+import { resolveRequestBaseOrigin } from "./context.ts";
+import {
+  downloadProxyApp,
+  type DownloadProxyBindings,
+} from "./download-proxy.ts";
 import { clientRouter } from "./router.ts";
 import { handleMcpRequest } from "./mcp.ts";
 import { vncApp } from "./vnc.ts";
@@ -23,7 +28,7 @@ const handler = new OpenAPIHandler(clientRouter, {
           title: "Quark Cloud Drive API",
           version: "2.0.0",
           description:
-            "Quark Drive JSON API and native download engine. " +
+            "Quark Drive JSON API, zero-disk HTTP Range streaming links, and native download engine. " +
             "Use /login/qrcode to sign in, and /mcp for drive tools.",
         },
       },
@@ -36,7 +41,7 @@ const handler = new OpenAPIHandler(clientRouter, {
   ],
 });
 
-const app = new Hono();
+export const app = new Hono<{ Bindings: DownloadProxyBindings }>();
 
 app.get("/healthz", (c) => c.json({ ok: true }));
 
@@ -46,6 +51,9 @@ app.get("/history", async (c) => {
   const tasks = await kvStore.listTasks(50);
   return c.json({ tasks });
 });
+
+// Zero-disk signed HTTP/Range streaming proxy (`/dl/:token/:filename`).
+app.route("/", downloadProxyApp);
 
 // MCP over Streamable HTTP (stateless WebStandard transport).
 app.all("/mcp", (c) => handleMcpRequest(c.req.raw));
@@ -58,7 +66,7 @@ app.route("/", devtoolsApp);
 
 app.use("/*", async (c, next) => {
   const { matched, response } = await handler.handle(c.req.raw, {
-    context: {},
+    context: { baseOrigin: resolveRequestBaseOrigin(c.req.raw) },
   });
   if (matched) {
     // Every business procedure answers with plain JSON. The only streams left
@@ -81,7 +89,7 @@ export function startService(): void {
         if (server.upgrade(req, { data })) return undefined;
         return new Response("websocket upgrade failed", { status: 400 });
       }
-      return app.fetch(req);
+      return app.fetch(req, { server });
     },
     websocket,
   });

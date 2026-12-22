@@ -8,12 +8,14 @@ import {
   ORPCError,
 } from "@orpc/server";
 import { z } from "zod";
+import { resolveRequestBaseOrigin } from "./context.ts";
 import { clientRouter } from "./router.ts";
 
 const instructions = [
   "Use list_files to find a Quark fid (root: 0). Use login_qr_code if sign-in is required.",
-  "For local downloads, call start_download once, then list_downloads with the returned taskId. " +
-    "Only finish means the file is available in the server's Downloads directory.",
+  "For external HTTP/browser/player downloads without writing to server disk, call create_download_link to mint a signed Range-capable URL (`/dl/<token>/<filename>`).",
+  "For local server downloads, call start_download (optionally passing an allowlisted targetDir) once, then list_downloads with the returned taskId. " +
+    "Only finish means the file is available in the server's download directory.",
   "For saving shares to the cloud drive, call save_share once, then get_share_import with the returned taskId. " +
     "If pending, wait briefly and pass nextRetryIndex as retryIndex. Only completed means the save finished.",
 ].join("\n");
@@ -65,7 +67,11 @@ const MCP_TOOL_DESCRIPTORS: readonly CachedMcpToolDescriptor[] = (() => {
       name: snake(key),
       description: def.route.description,
       inputSchema: input.schema,
-      annotations: { readOnlyHint: def.route.method === "GET" && key !== "loginQRCode" },
+      annotations: {
+        readOnlyHint:
+          (def.route.method === "GET" && key !== "loginQRCode") ||
+          key === "createDownloadLink",
+      },
       wrap: input.wrap,
       procedure,
     });
@@ -73,7 +79,7 @@ const MCP_TOOL_DESCRIPTORS: readonly CachedMcpToolDescriptor[] = (() => {
   return descriptors;
 })();
 
-function createMcpServer(): McpServer {
+function createMcpServer(baseOrigin: string): McpServer {
   const mcp = new McpServer({ name: "quark-cloud-drive", version: "2.0.0" }, { instructions });
 
   for (const descriptor of MCP_TOOL_DESCRIPTORS) {
@@ -84,7 +90,9 @@ function createMcpServer(): McpServer {
     }, async (args: Record<string, unknown>, { signal }: { signal: AbortSignal }): Promise<CallToolResult> => {
       try {
         const result: unknown = await call(
-          descriptor.procedure, descriptor.wrap(args) as never, { context: {}, signal },
+          descriptor.procedure,
+          descriptor.wrap(args) as never,
+          { context: { baseOrigin }, signal },
         );
         if (result instanceof File) {
           return { content: [{
@@ -116,8 +124,9 @@ export async function handleMcpRequest(request: Request): Promise<Response> {
   if (request.method !== "POST") {
     return new Response(null, { status: 405, headers: { Allow: "POST" } });
   }
+  const baseOrigin = resolveRequestBaseOrigin(request);
   const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
-  const server = createMcpServer();
+  const server = createMcpServer(baseOrigin);
   await server.connect(transport);
   try {
     return await transport.handleRequest(request);

@@ -6,6 +6,7 @@ import { test } from "bun:test";
 import { clientContract } from "./client.ts";
 import {
   QuarkDownloadControlResultSchema,
+  QuarkDownloadLinkSchema,
   QuarkDownloadQueueSchema,
   QuarkDownloadStartResultSchema,
   QuarkFileInfoSchema,
@@ -124,7 +125,20 @@ test("share save input accepts a share URL or bare id, rejects junk", () => {
   }
 });
 
-test("local download schemas round-trip", () => {
+test("local download and streaming link schemas round-trip", () => {
+  const startInput = proc(clientContract, "startDownload")["~orpc"].inputSchema as {
+    safeParse(value: unknown): { success: boolean };
+  };
+  assertEquals(startInput.safeParse({ body: { fid: "f1" } }).success, true);
+  assertEquals(
+    startInput.safeParse({ body: { fid: "f1", targetDir: "media/movies" } }).success,
+    true,
+  );
+  assertEquals(
+    startInput.safeParse({ body: { fid: "f1", targetDir: "   " } }).success,
+    false,
+  );
+
   assertEquals(
     QuarkDownloadStartResultSchema.parse({
       fid: "file-fid",
@@ -136,6 +150,19 @@ test("local download schemas round-trip", () => {
     }).taskId,
     "local-1",
   );
+
+  const link = QuarkDownloadLinkSchema.parse({
+    fid: "file-fid",
+    name: "a.mp4",
+    sizeBytes: 1024,
+    md5: "abc",
+    formatType: "video/mp4",
+    path: "/dl/tok/a.mp4",
+    url: "http://localhost:3000/dl/tok/a.mp4",
+    expiresAt: 1_800_000_000_000,
+    disposition: "attachment",
+  });
+  assertEquals(link.url, "http://localhost:3000/dl/tok/a.mp4");
 
   const queue = QuarkDownloadQueueSchema.parse({
     tasks: [{

@@ -357,17 +357,49 @@ export const QuarkDownloadStartResultSchema = z.object({
   name: z.string().describe("Stored file/folder name."),
   dir: z.boolean().describe(
     "True when a whole folder was queued; the app then writes every " +
-      "descendant below Downloads.",
+      "descendant below the resolved target directory.",
   ),
   sizeBytes: z.number().int().nonnegative().nullable().describe(
     "Size as reported by the drive API (null when unknown).",
   ),
   directory: z.string().describe(
-    "The app's Downloads directory. Query GET /downloads with the taskId for the final path.",
+    "Destination Windows directory passed to Quark (default Downloads or mapped `targetDir` drive letter). Query GET /downloads with the taskId for the final path.",
   ),
   taskId: z.string().describe(
     "Id of the created local task; read it back with GET /downloads.",
   ),
+  raw: RawObjectSchema.optional(),
+});
+
+export const QuarkDownloadLinkDispositionSchema = z.enum([
+  "attachment",
+  "inline",
+]).describe(
+  "Default `Content-Disposition` mode served by a signed streaming link.",
+);
+
+export const QuarkDownloadLinkSchema = z.object({
+  fid: z.string().describe("Quark id of the file."),
+  name: z.string().describe("Stored file name."),
+  sizeBytes: z.number().int().nonnegative().nullable().describe(
+    "Exact file size in bytes, when reported by Quark.",
+  ),
+  md5: z.string().nullable().describe(
+    "MD5 digest reported by Quark, when available.",
+  ),
+  formatType: z.string().nullable().describe(
+    "MIME/format string supplied by Quark, when available.",
+  ),
+  path: z.string().describe(
+    "Relative capability path (`/dl/<token>/<filename>`) carrying the signed token.",
+  ),
+  url: z.string().describe(
+    "Absolute HTTP streaming URL supporting `HEAD` and `206 Partial Content` `Range` requests without custom headers.",
+  ),
+  expiresAt: z.number().int().nonnegative().describe(
+    "Capability token expiration timestamp in epoch milliseconds.",
+  ),
+  disposition: QuarkDownloadLinkDispositionSchema,
   raw: RawObjectSchema.optional(),
 });
 
@@ -570,6 +602,10 @@ export type QuarkDownloadTask = z.infer<typeof QuarkDownloadTaskSchema>;
 export type QuarkDownloadStartResult = z.infer<
   typeof QuarkDownloadStartResultSchema
 >;
+export type QuarkDownloadLinkDisposition = z.infer<
+  typeof QuarkDownloadLinkDispositionSchema
+>;
+export type QuarkDownloadLink = z.infer<typeof QuarkDownloadLinkSchema>;
 export type QuarkDownloadQueue = z.infer<typeof QuarkDownloadQueueSchema>;
 export type QuarkDownloadOperation = z.infer<
   typeof QuarkDownloadOperationSchema

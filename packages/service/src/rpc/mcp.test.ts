@@ -1,14 +1,20 @@
 import assert, { deepStrictEqual as assertEquals } from "node:assert/strict";
 import { test } from "bun:test";
 import { OpenAPIHandler } from "@orpc/openapi/fetch";
-import { type CdpBrowser, kvStore, QUARK_HOME_PAGE_URL, setBrowser } from "@quark/drive";
+import {
+  type CdpBrowser,
+  clearDownloadTargetCache,
+  kvStore,
+  QUARK_HOME_PAGE_URL,
+  setBrowser,
+} from "@quark/drive";
 import { handleMcpRequest } from "./mcp.ts";
 import { clientRouter } from "./router.ts";
 
 const rest = new OpenAPIHandler(clientRouter);
 
 async function mcp(method: string, params?: object) {
-  const response = await handleMcpRequest(new Request("http://localhost/mcp", {
+  const response = await handleMcpRequest(new Request("http://quark.local:3000/mcp", {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -32,13 +38,13 @@ async function http(path: string, body?: object) {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
-  } : undefined), { context: {} });
+  } : undefined), { context: { baseOrigin: "http://localhost:3000" } });
   assert(result.matched, `no REST route for ${path}`);
   assertEquals(result.response.status, 200);
   return result.response.json();
 }
 
-test("MCP exposes only drive tools with flat arguments; the URL-only REST route is gone", async () => {
+test("MCP exposes only drive tools with flat arguments; the URL-only v1 REST route is gone", async () => {
   const init = await mcp("initialize", {
     protocolVersion: "2025-03-26",
     capabilities: {},
@@ -48,25 +54,48 @@ test("MCP exposes only drive tools with flat arguments; the URL-only REST route 
   const { tools } = await mcp("tools/list");
   const names = tools.map((item: { name: string }) => item.name).sort();
   assertEquals(names, [
-    "control_cloud_tasks", "control_downloads", "get_account", "get_file",
-    "get_share_import", "list_cloud_tasks", "list_downloads", "list_files",
-    "login_qr_code", "login_status", "save_share", "start_download",
+    "control_cloud_tasks",
+    "control_downloads",
+    "create_download_link",
+    "get_account",
+    "get_file",
+    "get_share_import",
+    "list_cloud_tasks",
+    "list_downloads",
+    "list_files",
+    "login_qr_code",
+    "login_status",
+    "save_share",
+    "start_download",
   ]);
   const download = tools.find((item: { name: string }) => item.name === "start_download");
-  assertEquals(Object.keys(download.inputSchema.properties), ["fid"]);
+  assertEquals(Object.keys(download.inputSchema.properties).sort(), ["fid", "targetDir"]);
   assertEquals(download.inputSchema.required, ["fid"]);
+
+  const linkTool = tools.find((item: { name: string }) => item.name === "create_download_link");
+  assertEquals(
+    Object.keys(linkTool.inputSchema.properties).sort(),
+    ["fid", "inline", "ttlSeconds"],
+  );
+  assertEquals(linkTool.inputSchema.required, ["fid"]);
+
   const old = await rest.handle(new Request("http://localhost/download-file?fid=1"), { context: {} });
   assertEquals(old.matched, false);
   const invalid = await tool("start_download", { query: { fid: "wrong-shape" } });
   assertEquals(invalid.isError, true);
 });
 
-test("MCP and REST share native downloads and verify the same share task", async () => {
+test("MCP and REST share native downloads, targetDir routing, streaming links, and share verification", async () => {
   await kvStore.open();
+  clearDownloadTargetCache();
   const downloads: Array<Record<string, unknown>> = [];
   let saveCount = 0;
   let returnTaskId = true;
   const nativeWindow = {
+    navigator: {
+      userAgent:
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) quark-cloud-drive/3.2.6 Electron/18.3.5",
+    },
     require: (module: string) => {
       if (module === "os") return { homedir: () => "C:/users/wineuser" };
       if (module === "path") return { join: (...parts: string[]) => parts.join("/") };
@@ -74,8 +103,14 @@ test("MCP and REST share native downloads and verify the same share task", async
     },
     store: {
       dispatch: { downloadTask: {
-        create: async (input: { infos: [{ fid: string }] }) => {
-          downloads.push({ id: 901, fid: input.infos[0].fid, name: "example.txt", status: 3 });
+        create: async (input: { savePath: string; infos: [{ fid: string }] }) => {
+          downloads.push({
+            id: 900 + downloads.length + 1,
+            fid: input.infos[0].fid,
+            name: "example.txt",
+            path: `${input.savePath}\\example.txt`,
+            status: 3,
+          });
         },
       } },
       getState: () => ({ downloadTask: { transportTasks: downloads, completeTasks: [] } }),
@@ -84,15 +119,40 @@ test("MCP and REST share native downloads and verify the same share task", async
   const page = {
     url: () => QUARK_HOME_PAGE_URL,
     waitForLoadState: async () => {},
+    getCookies: async () => [
+      {
+        name: "__pus",
+        value: "pus-val",
+        domain: ".quark.cn",
+        path: "/",
+        expires: 2_500_000_000,
+        httpOnly: true,
+      },
+      {
+        name: "__puus",
+        value: "puus-val",
+        domain: ".quark.cn",
+        path: "/",
+        expires: 2_500_000_000,
+        httpOnly: true,
+      },
+    ],
     evaluate: async (fn: Function, argument?: { url?: string; body?: Record<string, unknown> }) => {
       if (!argument?.url) {
-        const original = Object.getOwnPropertyDescriptor(globalThis, "window");
+        const prevWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+        const prevNav = Object.getOwnPropertyDescriptor(globalThis, "navigator");
         Object.defineProperty(globalThis, "window", { configurable: true, value: nativeWindow });
+        Object.defineProperty(globalThis, "navigator", {
+          configurable: true,
+          value: nativeWindow.navigator,
+        });
         try {
           return await fn(argument);
         } finally {
-          if (original) Object.defineProperty(globalThis, "window", original);
+          if (prevWindow) Object.defineProperty(globalThis, "window", prevWindow);
           else Reflect.deleteProperty(globalThis, "window");
+          if (prevNav) Object.defineProperty(globalThis, "navigator", prevNav);
+          else Reflect.deleteProperty(globalThis, "navigator");
         }
       }
       const url = new URL(argument.url);
@@ -100,6 +160,18 @@ test("MCP and REST share native downloads and verify the same share task", async
       switch (url.pathname) {
         case "/1/clouddrive/file/info":
           data = { fid: "file-1", file_name: "example.txt", size: 64, pdir_fid: "0", file_type: 1, dir: false };
+          break;
+        case "/1/clouddrive/file/download":
+          data = [{
+            fid: "file-1",
+            file_name: "example.txt",
+            size: 64,
+            md5: "md5-example",
+            download_url: "https://dl-pc-zb.drive.quark.cn/example.txt?auth_key=1",
+          }];
+          break;
+        case "/1/clouddrive/auth/pc/flush":
+          data = {};
           break;
         case "/1/clouddrive/share/sharepage/token":
           assertEquals(argument.body?.passcode, "1234");
@@ -132,10 +204,30 @@ test("MCP and REST share native downloads and verify the same share task", async
   } as unknown as CdpBrowser);
 
   try {
-    const download = await tool("start_download", { fid: "file-1" });
+    const download = await tool("start_download", { fid: "file-1", targetDir: "movies/2026" });
     assert(!download.isError, JSON.stringify(download.content));
     assertEquals(download.structuredContent.taskId, "901");
+    assertEquals(
+      download.structuredContent.directory,
+      "C:\\users\\wineuser\\Downloads\\movies\\2026",
+    );
     assertEquals(downloads.length, 1);
+
+    const traversal = await tool("start_download", { fid: "file-1", targetDir: "../etc" });
+    assertEquals(traversal.isError, true);
+    assertEquals(traversal.structuredContent.code, "BAD_REQUEST");
+
+    const link = await tool("create_download_link", { fid: "file-1", ttlSeconds: 300 });
+    assert(!link.isError, JSON.stringify(link.content));
+    assert.match(
+      String(link.structuredContent.url),
+      /^http:\/\/quark\.local:3000\/dl\/[^/]+\/example\.txt$/,
+    );
+
+    const restLink = await http("/downloads/links", { fid: "file-1", inline: true });
+    assertEquals(restLink.disposition, "inline");
+    assert.match(String(restLink.url), /^http:\/\/localhost:3000\/dl\/[^/]+\/example\.txt$/);
+
     const queue = await http("/downloads?taskId=901");
     assertEquals(queue.tasks.map((item: { taskId: string }) => item.taskId), ["901"]);
     assertEquals(queue.tasks[0].status, "running");
@@ -166,5 +258,6 @@ test("MCP and REST share native downloads and verify the same share task", async
     assert.match(rejected.structuredContent.message, /submission could not be confirmed/);
   } finally {
     setBrowser(null);
+    clearDownloadTargetCache();
   }
 });

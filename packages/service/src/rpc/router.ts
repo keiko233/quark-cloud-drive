@@ -5,6 +5,8 @@ import {
   Channel,
   getOperationQueue,
   getRuntimeConfig,
+  isQuarkInputError,
+  prepareDownloadLink,
   readLoginStateRaw,
   updateRuntimeConfig,
   listDownloads,
@@ -23,6 +25,7 @@ import {
 } from "@quark/drive";
 import { processManager, streamManagerEvents } from "@quark/manager";
 import { loginQRCode } from "../session/login-qrcode.ts";
+import { resolveRequestBaseOrigin, type RpcContext } from "./context.ts";
 import { sleeper } from "./runtime.ts";
 import { withDriveSession } from "../guard.ts";
 import {
@@ -33,24 +36,29 @@ import {
   markManualStop,
 } from "../monitor/status.ts";
 
-const base = implement(clientContract).use(async ({ next, errors }) => {
-  try {
-    return await next();
-  } catch (error) {
-    if (error instanceof ORPCError) throw error;
-    if (isQuarkLoginError(error)) {
-      throw errors.UNAUTHORIZED({
-        message: "Sign in to Quark with login_qr_code (GET /login/qrcode) and retry.",
+const base = implement(clientContract)
+  .$context<RpcContext>()
+  .use(async ({ next, errors }) => {
+    try {
+      return await next();
+    } catch (error) {
+      if (error instanceof ORPCError) throw error;
+      if (isQuarkInputError(error)) {
+        throw errors.BAD_REQUEST({ message: error.message });
+      }
+      if (isQuarkLoginError(error)) {
+        throw errors.UNAUTHORIZED({
+          message: "Sign in to Quark with login_qr_code (GET /login/qrcode) and retry.",
+        });
+      }
+      if (error instanceof QuarkApiError) {
+        throw errors.BAD_GATEWAY({ message: error.message });
+      }
+      throw errors.INTERNAL_SERVER_ERROR({
+        message: error instanceof Error ? error.message : String(error),
       });
     }
-    if (error instanceof QuarkApiError) {
-      throw errors.BAD_GATEWAY({ message: error.message });
-    }
-    throw errors.INTERNAL_SERVER_ERROR({
-      message: error instanceof Error ? error.message : String(error),
-    });
-  }
-});
+  });
 
 export const clientRouter = base.router({
   config: base.config.handler(() => getRuntimeConfig()),
@@ -168,6 +176,22 @@ export const clientRouter = base.router({
     withDriveSession(() => getOperationQueue().run(
       "startDownload", { signal }, () => startDownload(input.body),
     ))
+  ),
+  createDownloadLink: base.createDownloadLink.handler(
+    async ({ input, context, signal }) => {
+      const prepared = await withDriveSession(() =>
+        getOperationQueue().run(
+          "createDownloadLink",
+          { signal },
+          () => prepareDownloadLink(input.body),
+        )
+      );
+      const origin = context.baseOrigin || resolveRequestBaseOrigin();
+      return {
+        ...prepared,
+        url: `${origin}${prepared.path}`,
+      };
+    },
   ),
   listDownloads: base.listDownloads.handler(({ input }) =>
     withDriveSession(() => listDownloads(input.query))

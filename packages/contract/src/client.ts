@@ -4,6 +4,7 @@ import { sharedErrorMap } from "./errors.ts";
 import {
   ClientEventSchema,
   QuarkDownloadControlResultSchema,
+  QuarkDownloadLinkSchema,
   QuarkDownloadOperationSchema,
   QuarkDownloadQueueSchema,
   QuarkDownloadStartResultSchema,
@@ -142,15 +143,46 @@ export const clientContract = oc.errors(sharedErrorMap).router({
     path: "/downloads",
     inputStructure: "detailed",
     description:
-      "Queue a file or an entire folder by fid in the local Downloads directory. " +
+      "Queue a file or an entire folder by fid in the local Downloads directory " +
+      "(or an optional allowlisted targetDir subpath / mount alias). " +
       "This returns a task ID when queued; use list_downloads with that ID and " +
       "wait for status=finish before treating the file as available.",
   })
     .meta({ mcp: { tool: true } })
     .input(z.object({
-      body: z.object({ fid: z.string().trim().min(1), raw: RawOptionSchema }).strict(),
+      body: z.object({
+        fid: z.string().trim().min(1),
+        targetDir: z.string().trim().min(1).optional().describe(
+          "Optional destination directory relative to Downloads or prefixed with an allowlisted mount alias from QUARK_DOWNLOAD_DIRS (e.g. `movies/2026` or `media/anime`).",
+        ),
+        raw: RawOptionSchema,
+      }).strict(),
     }))
     .output(QuarkDownloadStartResultSchema),
+
+  createDownloadLink: oc.route({
+    method: "POST",
+    path: "/downloads/links",
+    inputStructure: "detailed",
+    description:
+      "Mint a short-lived signed zero-disk streaming URL (`/dl/<token>/<filename>`) for a file fid. " +
+      "External HTTP clients, browsers, media players, and aria2c can fetch or Range-seek (`206`) " +
+      "the returned URL directly without Quark cookies or custom headers.",
+  })
+    .meta({ mcp: { tool: true } })
+    .input(z.object({
+      body: z.object({
+        fid: z.string().trim().min(1),
+        ttlSeconds: z.number().int().min(60).max(7 * 86_400).optional().describe(
+          "Signed link lifetime in seconds (60 to 604800; defaults to QUARK_LINK_TTL_SECONDS, 3600).",
+        ),
+        inline: z.boolean().optional().describe(
+          "When true, serve `Content-Disposition: inline` by default for media playback instead of `attachment`.",
+        ),
+        raw: RawOptionSchema,
+      }).strict(),
+    }))
+    .output(QuarkDownloadLinkSchema),
 
   listDownloads: oc.route({
     method: "GET",

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import {
   mkdirSync,
   mkdtempSync,
+  readlinkSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -13,6 +14,8 @@ import {
   buildXorgConfig,
   deriveGpuBusId,
   findQuarkExecutable,
+  planWineDownloadMounts,
+  wireWineDownloadMounts,
 } from "./run-quark.ts";
 
 test("deriveGpuBusId parses PCI addresses with optional domains", () => {
@@ -60,6 +63,34 @@ test("findQuarkExecutable skips proxy wrappers", () => {
     writeFileSync(expected, "");
 
     expect(findQuarkExecutable(dir)).toBe(expected);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("planWineDownloadMounts assigns deterministic Wine drive letters and rejects unsafe specs", () => {
+  const mounts = planWineDownloadMounts("media=/media, /mnt/archive/ ; tv=/srv/tv");
+  expect(mounts).toEqual([
+    { alias: "media", unixRoot: "/media", driveLetter: "m", wineRoot: "M:\\" },
+    { alias: "archive", unixRoot: "/mnt/archive", driveLetter: "n", wineRoot: "N:\\" },
+    { alias: "tv", unixRoot: "/srv/tv", driveLetter: "o", wineRoot: "O:\\" },
+  ]);
+
+  expect(() => planWineDownloadMounts("relative/path")).toThrow(/absolute Unix path/);
+  expect(() => planWineDownloadMounts("root=/")).toThrow(/container root/);
+  expect(() => planWineDownloadMounts("downloads=/media")).toThrow(/duplicate or reserved/);
+  expect(() => planWineDownloadMounts("CON=/media")).toThrow(/invalid mount alias/);
+});
+
+test("wireWineDownloadMounts creates dosdevices drive-letter symlinks", () => {
+  const dir = mkdtempSync(join(tmpdir(), "quark-mounts-"));
+  try {
+    const prefix = join(dir, "prefix");
+    const mediaRoot = join(dir, "media");
+    const mounts = planWineDownloadMounts(`media=${mediaRoot}`);
+    wireWineDownloadMounts(prefix, mounts);
+
+    expect(readlinkSync(join(prefix, "dosdevices", "m:"))).toBe(mediaRoot);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

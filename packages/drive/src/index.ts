@@ -15,6 +15,15 @@ export {
   controlCloudTasks,
   getAccount,
 } from "./actions/index.ts";
+export {
+  isQuarkInputError,
+  QuarkInputError,
+  resolveDownloadTargetDir,
+} from "./download-targets.ts";
+export type {
+  ResolvedDownloadTarget,
+  ResolveDownloadTargetOptions,
+} from "./download-targets.ts";
 export { getQuarkTransport } from "./actions/quark-session.ts";
 export { connectOverCdp } from "./browser/cdp-client.ts";
 export type {

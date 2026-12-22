@@ -7,6 +7,7 @@
 // logs, or persists credentials.
 
 import { statSync } from "node:fs";
+import { posix } from "node:path";
 
 const env = process.env;
 
@@ -27,6 +28,163 @@ function envBool(name: string, def: boolean): boolean {
 
 /** Public REST/MCP/VNC port. */
 export const SERVER_PORT = envInt("SERVER_PORT", 3000);
+
+/**
+ * Optional externally reachable origin (e.g. `https://quark.example.com`) used
+ * when minting absolute `/dl/:token/:filename` streaming URLs. Empty derives
+ * the origin from forwarded/request headers, falling back to localhost.
+ */
+export const PUBLIC_BASE_URL = (env["PUBLIC_BASE_URL"] ?? "").trim().replace(
+  /\/+$/,
+  "",
+);
+
+/**
+ * Optional HMAC signing secret for `/dl/:token/:filename` capability tokens.
+ * When unset, `@quark/drive` generates and persists a random 32-byte secret in
+ * SQLite (`app_kv.settings`) so links survive container restarts.
+ */
+export const QUARK_LINK_SECRET = (env["QUARK_LINK_SECRET"] ?? "").trim();
+
+/** Default lifetime (seconds) for signed `/dl/:token/:filename` stream links. */
+export const QUARK_LINK_TTL_SECONDS = Math.min(
+  7 * 86_400,
+  Math.max(60, envInt("QUARK_LINK_TTL_SECONDS", 3_600)),
+);
+
+// ── Download mount targets ──────────────────────────────────────────────────
+
+/**
+ * Unix path of the primary Quark Downloads folder inside the container
+ * (exported by `run-quark.ts`; optional in host-only dev/tests).
+ */
+export const QUARK_DOWNLOADS_DIR = (env["QUARK_DOWNLOADS_DIR"] ?? "").trim();
+
+/** Raw comma/semicolon-separated extra allowlisted download directories. */
+export const QUARK_DOWNLOAD_DIRS = (env["QUARK_DOWNLOAD_DIRS"] ?? "").trim();
+
+/** Deterministic Wine drive letters available for extra download mounts. */
+export const WINE_EXTRA_DRIVE_LETTERS = [
+  "m",
+  "n",
+  "o",
+  "p",
+  "q",
+  "r",
+  "s",
+  "t",
+  "u",
+  "v",
+  "w",
+  "x",
+  "y",
+  "d",
+  "e",
+  "f",
+  "g",
+  "h",
+  "i",
+  "j",
+  "k",
+  "l",
+] as const;
+
+export interface DownloadMountSpec {
+  readonly alias: string;
+  readonly unixRoot: string;
+  readonly driveLetter: string;
+  readonly wineRoot: string;
+}
+
+const MOUNT_ALIAS_PATTERN = /^[A-Za-z0-9._-]+$/;
+const WIN32_RESERVED_DEVICE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
+
+/**
+ * Parse `QUARK_DOWNLOAD_DIRS` (`media=/media,archive=/mnt/archive` or
+ * `/media,/mnt/archive`) into validated mount specs with deterministic Wine
+ * drive letters (`m:`..`y:`, `d:`..`l:`).
+ */
+export function parseDownloadMountSpecs(
+  raw = QUARK_DOWNLOAD_DIRS,
+): DownloadMountSpec[] {
+  const trimmed = raw.trim();
+  if (trimmed === "") return [];
+
+  const entries = trimmed
+    .split(/[,;]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+
+  const specs: DownloadMountSpec[] = [];
+  const seenAliases = new Set<string>(["downloads"]);
+  const seenRoots = new Set<string>();
+
+  for (const entry of entries) {
+    const eq = entry.indexOf("=");
+    let rawAlias: string;
+    let rawPath: string;
+    if (eq === -1) {
+      rawPath = entry;
+      rawAlias = "";
+    } else {
+      rawAlias = entry.slice(0, eq).trim();
+      rawPath = entry.slice(eq + 1).trim();
+    }
+
+    if (!rawPath.startsWith("/")) {
+      throw new Error(
+        `QUARK_DOWNLOAD_DIRS entry "${entry}" must use an absolute Unix path`,
+      );
+    }
+    const unixRoot = posix.resolve(rawPath);
+    if (unixRoot === "/") {
+      throw new Error(
+        `QUARK_DOWNLOAD_DIRS entry "${entry}" cannot expose the container root "/"`,
+      );
+    }
+
+    const alias = rawAlias || posix.basename(unixRoot);
+    if (
+      !alias ||
+      !MOUNT_ALIAS_PATTERN.test(alias) ||
+      alias === "." ||
+      alias === ".." ||
+      WIN32_RESERVED_DEVICE.test(alias)
+    ) {
+      throw new Error(
+        `QUARK_DOWNLOAD_DIRS entry "${entry}" has an invalid mount alias "${alias}"`,
+      );
+    }
+    const aliasKey = alias.toLowerCase();
+    if (seenAliases.has(aliasKey)) {
+      throw new Error(
+        `QUARK_DOWNLOAD_DIRS defines duplicate or reserved alias "${alias}"`,
+      );
+    }
+    if (seenRoots.has(unixRoot)) {
+      throw new Error(
+        `QUARK_DOWNLOAD_DIRS maps "${unixRoot}" more than once`,
+      );
+    }
+    if (specs.length >= WINE_EXTRA_DRIVE_LETTERS.length) {
+      throw new Error(
+        `QUARK_DOWNLOAD_DIRS exceeds maximum of ${WINE_EXTRA_DRIVE_LETTERS.length} extra mounts`,
+      );
+    }
+
+    const driveLetter = WINE_EXTRA_DRIVE_LETTERS[specs.length]!;
+    seenAliases.add(aliasKey);
+    seenRoots.add(unixRoot);
+    specs.push({
+      alias,
+      unixRoot,
+      driveLetter,
+      wineRoot: `${driveLetter.toUpperCase()}:\\`,
+    });
+  }
+
+  return specs;
+}
 
 // ── Quark renderer transport ────────────────────────────────────────────────
 

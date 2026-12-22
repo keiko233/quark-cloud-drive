@@ -9,9 +9,10 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, join, posix, resolve } from "node:path";
 import {
   execReplace,
   holdOpen,
@@ -24,6 +25,137 @@ const REPO_ROOT = resolve(import.meta.dir, "../..");
 const DISPLAY_SOCKET = "/tmp/.X11-unix/X0";
 const XORG_CONFIG = "/tmp/xorg-quark.conf";
 const RUNTIME_DIR = "/tmp/runtime-wineuser";
+
+const WINE_EXTRA_DRIVE_LETTERS = [
+  "m",
+  "n",
+  "o",
+  "p",
+  "q",
+  "r",
+  "s",
+  "t",
+  "u",
+  "v",
+  "w",
+  "x",
+  "y",
+  "d",
+  "e",
+  "f",
+  "g",
+  "h",
+  "i",
+  "j",
+  "k",
+  "l",
+] as const;
+
+const MOUNT_ALIAS_PATTERN = /^[A-Za-z0-9._-]+$/;
+const WIN32_RESERVED_DEVICE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
+
+export interface WineDownloadMount {
+  readonly alias: string;
+  readonly unixRoot: string;
+  readonly driveLetter: string;
+  readonly wineRoot: string;
+}
+
+/**
+ * Parse `QUARK_DOWNLOAD_DIRS` into deterministic Wine drive-letter bindings
+ * (`m:`..`y:`, `d:`..`l:`). Mirrors `@quark/config`'s `parseDownloadMountSpecs`
+ * without importing workspace packages so `run-quark.ts` stays standalone.
+ */
+export function planWineDownloadMounts(raw: string): WineDownloadMount[] {
+  const trimmed = raw.trim();
+  if (trimmed === "") return [];
+
+  const entries = trimmed
+    .split(/[,;]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+
+  const mounts: WineDownloadMount[] = [];
+  const seenAliases = new Set<string>(["downloads"]);
+  const seenRoots = new Set<string>();
+
+  for (const entry of entries) {
+    const eq = entry.indexOf("=");
+    const rawAlias = eq === -1 ? "" : entry.slice(0, eq).trim();
+    const rawPath = eq === -1 ? entry : entry.slice(eq + 1).trim();
+
+    if (!rawPath.startsWith("/")) {
+      throw new Error(
+        `QUARK_DOWNLOAD_DIRS entry "${entry}" must use an absolute Unix path`,
+      );
+    }
+    const unixRoot = posix.resolve(rawPath);
+    if (unixRoot === "/") {
+      throw new Error(
+        `QUARK_DOWNLOAD_DIRS entry "${entry}" cannot expose the container root "/"`,
+      );
+    }
+
+    const alias = rawAlias || posix.basename(unixRoot);
+    if (
+      !alias ||
+      !MOUNT_ALIAS_PATTERN.test(alias) ||
+      alias === "." ||
+      alias === ".." ||
+      WIN32_RESERVED_DEVICE.test(alias)
+    ) {
+      throw new Error(
+        `QUARK_DOWNLOAD_DIRS entry "${entry}" has an invalid mount alias "${alias}"`,
+      );
+    }
+    const aliasKey = alias.toLowerCase();
+    if (seenAliases.has(aliasKey)) {
+      throw new Error(
+        `QUARK_DOWNLOAD_DIRS defines duplicate or reserved alias "${alias}"`,
+      );
+    }
+    if (seenRoots.has(unixRoot)) {
+      throw new Error(`QUARK_DOWNLOAD_DIRS maps "${unixRoot}" more than once`);
+    }
+    if (mounts.length >= WINE_EXTRA_DRIVE_LETTERS.length) {
+      throw new Error(
+        `QUARK_DOWNLOAD_DIRS exceeds maximum of ${WINE_EXTRA_DRIVE_LETTERS.length} extra mounts`,
+      );
+    }
+
+    const driveLetter = WINE_EXTRA_DRIVE_LETTERS[mounts.length]!;
+    seenAliases.add(aliasKey);
+    seenRoots.add(unixRoot);
+    mounts.push({
+      alias,
+      unixRoot,
+      driveLetter,
+      wineRoot: `${driveLetter.toUpperCase()}:\\`,
+    });
+  }
+
+  return mounts;
+}
+
+/**
+ * Create `<wineprefix>/dosdevices/<letter>:` symlinks for each extra download
+ * mount so Wine `fstatfs` queries the target volume directly instead of
+ * container `overlayfs`.
+ */
+export function wireWineDownloadMounts(
+  wineprefix: string,
+  mounts: readonly WineDownloadMount[],
+): void {
+  if (mounts.length === 0) return;
+  const dosdevicesDir = join(wineprefix, "dosdevices");
+  mkdirSync(dosdevicesDir, { recursive: true });
+  for (const mount of mounts) {
+    mkdirSync(mount.unixRoot, { recursive: true });
+    const linkPath = join(dosdevicesDir, `${mount.driveLetter}:`);
+    rmSync(linkPath, { force: true });
+    symlinkSync(mount.unixRoot, linkPath);
+  }
+}
 
 export function deriveGpuBusId(pciAddress: string): string | null {
   const match = /^(?:[0-9a-fA-F]{4}:)?([0-9a-fA-F]{2}):([0-9a-fA-F]{2})\.([0-7])$/
@@ -366,6 +498,17 @@ async function main(): Promise<void> {
   mkdirSync(dataDir, { recursive: true });
   mkdirSync(downloadsDir, { recursive: true });
   process.env.QUARK_DATA_DIR = dataDir;
+  process.env.QUARK_DOWNLOADS_DIR = downloadsDir;
+
+  const extraMounts = planWineDownloadMounts(
+    process.env.QUARK_DOWNLOAD_DIRS || "",
+  );
+  wireWineDownloadMounts(process.env.WINEPREFIX, extraMounts);
+  for (const mount of extraMounts) {
+    console.log(
+      `  EXTRA_MOUNT   : ${mount.alias} -> ${mount.unixRoot} (${mount.wineRoot})`,
+    );
+  }
 
   if (isRoot()) {
     await $`chown -R wineuser:wineuser ${dataDir}`;
@@ -381,19 +524,26 @@ async function main(): Promise<void> {
       await holdOpen();
     }
 
-    // Never recursively chown DOWNLOADS_DIR (can be tens of GB on slow disks).
-    await $`chown wineuser:wineuser ${downloadsDir}`;
-    await $`chmod u+rwX ${downloadsDir}`;
-    const downloadsWritable =
-      await $`su -s /bin/bash wineuser -c ${
-        `test -w ${shellQuote(downloadsDir)}`
-      }`.quiet().noThrow();
-    if (downloadsWritable.code !== 0) {
-      console.error(
-        `ERROR: Quark downloads directory is not writable by wineuser: ${downloadsDir}`,
-      );
-      await $`ls -ld ${downloadsDir}`;
-      await holdOpen();
+    // Never recursively chown DOWNLOADS_DIR or extra mounts (can be tens of GB).
+    for (
+      const targetRoot of [
+        downloadsDir,
+        ...extraMounts.map((mount) => mount.unixRoot),
+      ]
+    ) {
+      await $`chown wineuser:wineuser ${targetRoot}`;
+      await $`chmod u+rwX ${targetRoot}`;
+      const writable =
+        await $`su -s /bin/bash wineuser -c ${
+          `test -w ${shellQuote(targetRoot)}`
+        }`.quiet().noThrow();
+      if (writable.code !== 0) {
+        console.error(
+          `ERROR: Quark download directory is not writable by wineuser: ${targetRoot}`,
+        );
+        await $`ls -ld ${targetRoot}`;
+        await holdOpen();
+      }
     }
   }
 

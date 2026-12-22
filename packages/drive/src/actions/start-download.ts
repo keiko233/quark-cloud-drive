@@ -7,9 +7,11 @@ import {
   startQuarkDownloadInBrowser,
 } from "../browser/download-engine.ts";
 import { fetchQuarkFileInfo } from "../api/file-info-api.ts";
+import { resolveDownloadTargetDir } from "../download-targets.ts";
 
 export interface StartDownloadInput {
   fid: string;
+  targetDir?: string;
   raw?: boolean;
 }
 
@@ -21,8 +23,14 @@ export async function startDownload(
   if (fid === "") throw new Error("startDownload: fid is required");
 
   const page = await getQuarkPage();
+  const defaultWineDir = await resolveDownloadDirInBrowser(page);
+  // Validate `targetDir` before making upstream file/info calls when possible,
+  // while keeping the renderer's resolved default Downloads path authoritative.
+  const target = resolveDownloadTargetDir({
+    targetDir: input.targetDir,
+    defaultWineDir,
+  });
   const info = await fetchQuarkFileInfo(getQuarkTransport(page), fid);
-  const savePath = await resolveDownloadDirInBrowser(page);
 
   const started = await startQuarkDownloadInBrowser(page, {
     fid: info.fid,
@@ -30,14 +38,16 @@ export async function startDownload(
     dirFid: info.parentFid,
     sizeBytes: info.size ?? null,
     dir: info.dir,
-    savePath,
+    savePath: target.winePath,
   });
   if (started.taskId === null) {
-    throw new QuarkApiError("Quark did not return a local download task ID; check list_downloads before retrying");
+    throw new QuarkApiError(
+      "Quark did not return a local download task ID; check list_downloads before retrying",
+    );
   }
 
   log.debug(
-    `startDownload: queued fid=${info.fid} dir=${info.dir} to ${savePath}`,
+    `startDownload: queued fid=${info.fid} dir=${info.dir} to ${target.winePath} (mount=${target.mountAlias})`,
   );
 
   return {
@@ -45,7 +55,7 @@ export async function startDownload(
     name: info.name,
     dir: info.dir,
     sizeBytes: info.size ?? null,
-    directory: savePath,
+    directory: target.winePath,
     taskId: started.taskId,
     ...(input.raw === true
       ? { raw: { getFile: info.raw, task: started.raw } }

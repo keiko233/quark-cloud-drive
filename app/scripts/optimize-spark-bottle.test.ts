@@ -211,3 +211,44 @@ test("optimizeSparkBottle repacks app.asar, preserves unpacked nodes, and hardli
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("optimizeSparkBottle produces byte-identical app.asar across independent runs", () => {
+  const runOnce = (): Buffer => {
+    const dir = mkdtempSync(join(tmpdir(), "spark-opt-det-"));
+    try {
+      const appDir = join(
+        dir,
+        "drive_c/Program Files (x86)/quark-cloud-drive/resources",
+      );
+      mkdirSync(appDir, { recursive: true });
+      const asarPath = join(appDir, "app.asar");
+      buildTestAsar(asarPath, [
+        {
+          path: "dist/main/main.js",
+          content: Buffer.from(
+            'o.app.commandLine.appendSwitch("disk-cache-size","268435456");w.default.init(3e3);',
+            "utf8",
+          ),
+          withIntegrity: true,
+        },
+        {
+          path: "dist/renderer/index.js",
+          content: Buffer.from("console.log('ok');", "utf8"),
+          withIntegrity: true,
+        },
+        {
+          path: "debug.pdb",
+          content: Buffer.alloc(1024, 0xee),
+        },
+      ]);
+      optimizeSparkBottle(dir);
+      return readFileSync(asarPath);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  const first = runOnce();
+  const second = runOnce();
+  expect(first.equals(second)).toBe(true);
+});

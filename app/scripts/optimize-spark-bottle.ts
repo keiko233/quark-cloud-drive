@@ -366,7 +366,7 @@ function walkTree(
   onFile: (fullPath: string, st: Stats) => void,
 ): void {
   if (!existsSync(root)) return;
-  const entries = readdirSync(root);
+  const entries = readdirSync(root).sort();
   for (const entry of entries) {
     const fullPath = join(root, entry);
     let st: Stats;
@@ -427,6 +427,7 @@ export function optimizeSparkBottle(
   });
 
   // 3. Repack and patch resources/app.asar archives.
+  asarPaths.sort();
   for (const asarPath of asarPaths) {
     optimizeAsarArchive(asarPath, stats);
   }
@@ -442,6 +443,7 @@ export function optimizeSparkBottle(
 
   for (const [size, candidates] of bySize.entries()) {
     if (candidates.length < 2) continue;
+    candidates.sort();
     const canonicalByHash = new Map<string, { path: string; ino: number }>();
     for (const filePath of candidates) {
       let st: Stats;

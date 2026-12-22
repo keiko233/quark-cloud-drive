@@ -28,7 +28,9 @@ All examples assume the service is running at `http://localhost:3000`.
 | `GET` | `/account` | Used and total drive capacity | `get_account` |
 | `GET` | `/files?fid=0` | List a folder | `list_files` |
 | `GET` | `/files/info?fid=…` | Get one file or folder | `get_file` |
-| `POST` | `/downloads` | Queue a local download | `start_download` |
+| `POST` | `/downloads` | Queue a local download (with optional `targetDir`) | `start_download` |
+| `POST` | `/downloads/links` | Mint a signed zero-disk HTTP Range stream URL | `create_download_link` |
+| `GET` | `/dl/:token/:filename` | Stream file bytes (`200` / `206 Range`, `HEAD`) | — |
 | `GET` | `/downloads?taskId=…` | List or track local downloads | `list_downloads` |
 | `PATCH` | `/downloads` | Pause, resume, or cancel local downloads | `control_downloads` |
 | `GET` | `/cloud-tasks` | List cloud tasks and counts | `list_cloud_tasks` |
@@ -105,18 +107,75 @@ curl "http://localhost:3000/files/info?fid=<fid>"
 Returns `name`, `dir`, `dirFid` (parent folder), size, type, and modification
 time.
 
+## Streaming download links (external direct links)
+
+A **streaming download link** exposes any file `fid` as a standard HTTP URL
+(`/dl/<token>/<filename>`) backed by Bun's zero-disk reverse stream proxy. It
+injects Quark's desktop `User-Agent`, `Referer`, and auto-flushed `__puus`
+session cookies server-side, so browsers, `curl`, `aria2c`, and media players
+(`VLC`, `IINA`, `PotPlayer`) never hit Quark CDN `HTTP 412` errors and never
+receive your account cookies.
+
+Once a link is minted, byte streaming runs purely in Bun — the Wine/Electron
+client can still enter idle sleep after 5 minutes, and wakes automatically only
+if an expired upstream URL or `__puus` cookie needs refreshing.
+
+### Mint a streaming link
+
+```bash
+curl -X POST http://localhost:3000/downloads/links \
+  -H "Content-Type: application/json" \
+  -d '{"fid":"<file-fid>","ttlSeconds":3600,"inline":false}'
+```
+
+Optional fields:
+
+- `ttlSeconds` (`60`–`604800`, default `QUARK_LINK_TTL_SECONDS` = `3600`).
+- `inline` (`boolean`, default `false`): when `true`, serves
+  `Content-Disposition: inline` by default for media playback (can also be
+  toggled per request with `?inline=1` or `?download=1`).
+
+The response returns `url`, `path`, `expiresAt`, `name`, `sizeBytes`, `md5`,
+`formatType`, and `disposition`. Only files are supported (`400 BAD_REQUEST` for
+folders).
+
+### Fetch or Range-stream the link
+
+```bash
+# Multi-connection external download
+aria2c -x 16 -s 16 -k 4M "<returned-url>"
+
+# Resumable curl download
+curl -fLC - -OJ "<returned-url>"
+```
+
+`GET /dl/:token/:filename` and `HEAD /dl/:token/:filename` support `Range`
+(`206 Partial Content`), `Accept-Ranges: bytes`, `ETag`, and RFC 6266 UTF-8
+filenames. Set `PUBLIC_BASE_URL` when running behind an external domain or
+reverse proxy that does not forward `X-Forwarded-Proto` / `X-Forwarded-Host`.
+
 ## Local downloads
 
 A **local download** copies a file or folder from Quark to the container's
-Downloads directory, which is mounted at `./downloads` on the host.
+Downloads directory (`./downloads` on the host) or an allowlisted `targetDir`.
 
 ### Start a download
 
 ```bash
 curl -X POST http://localhost:3000/downloads \
   -H "Content-Type: application/json" \
-  -d '{"fid":"<file-or-folder-fid>"}'
+  -d '{"fid":"<file-or-folder-fid>","targetDir":"movies/2026"}'
 ```
+
+- Omit `targetDir` to save directly into `./downloads`.
+- Pass a relative subpath such as `"movies/2026"` to create and save into
+  `./downloads/movies/2026`.
+- Mount additional host directories into the container and declare them in
+  `QUARK_DOWNLOAD_DIRS` (for example `QUARK_DOWNLOAD_DIRS="media=/media"`),
+  which binds dedicated Wine drive letters (`M:\`, `N:\`, …) so free-space
+  checks and `.qkdownloading` atomic renames stay on the target filesystem.
+  Then pass `"targetDir": "media/anime"`. Path traversal (`..`), symlink
+  escapes, and reserved Windows device names return `400 BAD_REQUEST`.
 
 The response contains `taskId`, `name`, `dir`, and `directory`. Downloading a
 folder queues its entire subtree.
@@ -252,8 +311,10 @@ queue, process, monitor, and operation updates.
 ## Migration from v1
 
 - Replace `POST /download-file` and MCP `download_file` with `POST /downloads`
-  and `start_download`. The URL-only GET and `download_urls` were removed.
-  Downloads use the configured server mount; `toDir` is no longer an argument.
+  and `start_download` (passing `targetDir` instead of raw `toDir`). For
+  external HTTP downloads without Quark CDN `412` errors, use
+  `POST /downloads/links` (MCP `create_download_link`) which returns a signed
+  Range-capable `/dl/<token>/<filename>` streaming URL.
 - Replace `/download-task` with `/downloads`, `/task-list` with
   `/cloud-tasks`, and `/import-share-link` with `/share-imports`.
 - Replace `/list-file`, `/file-info`, `/user-info`, `/login-status`, and

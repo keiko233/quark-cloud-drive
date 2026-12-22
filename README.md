@@ -9,9 +9,9 @@
 
 **Quark Cloud Drive in a box.** This project runs the Quark desktop
 client inside a Docker container and exposes it through a clean **REST/OpenAPI
-API** and an **MCP server**. Browse your drive, download files and folders to
-your server, manage cloud tasks, and save share links — from a script, an API
-client, or an AI assistant.
+API** and an **MCP server**. Browse your drive, mint external HTTP Range
+streaming links, download files and folders to your server, manage cloud tasks,
+and save share links — from a script, an API client, or an AI assistant.
 
 No desktop, no GPU, and no browser window required. The Quark client sleeps
 when idle and wakes automatically when you send a request.
@@ -22,10 +22,11 @@ when idle and wakes automatically when you send a request.
 - **QR sign-in** — scan once with the Quark mobile app; you never give this project your account credentials.
 - **REST + OpenAPI** — every operation is a simple JSON endpoint with interactive documentation.
 - **MCP server** — connect Claude Code, Cursor, or any MCP-compatible client to `http://<host>:3000/mcp`.
-- **Local downloads** — download any file or folder to `./downloads` on the host, with pause, resume, and cancel.
+- **Zero-disk streaming links** — mint signed `/dl/<token>/<filename>` URLs with full `206 Range` support for browsers, `aria2c`, `curl`, and media players (`VLC`, `IINA`, `PotPlayer`) while Quark sleeps in the background.
+- **Local downloads with multi-mount routing** — download any file or folder to `./downloads` (or allowlisted `targetDir` subpaths and extra mounted drives), with pause, resume, and cancel.
 - **Cloud task control** — list, resume, or delete Quark offline downloads, cloud saves, and other tasks.
 - **Share saves** — save `pan.quark.cn` share links into your drive, with optional passcode and destination folder.
-- **Low idle footprint** — about 60–80 MiB of memory while idle; REST and MCP stay online and wake the client on demand.
+- **Low idle footprint** — about 60–80 MiB of memory while idle; REST, MCP, and active `/dl` streams stay online and wake the client only when needed.
 - **Persistent session** — the login session, settings, and task history survive container restarts.
 
 ## Quick start
@@ -127,7 +128,8 @@ claude mcp add --transport http quark-cloud-drive http://localhost:3000/mcp
 Then ask your assistant things like:
 
 - “List the files in my Quark drive.”
-- “Download the folder `Movies` to the server.”
+- “Give me a direct streaming link for `demo.mp4`.”
+- “Download the folder `Movies` into `movies/2026` on the server.”
 - “Save this share link to my drive: `https://pan.quark.cn/s/...`”
 - “Which cloud tasks are still running?”
 
@@ -140,7 +142,8 @@ Then ask your assistant things like:
 | `get_account` | Show used and total drive capacity |
 | `list_files` | List a folder (`fid=0` is the root) |
 | `get_file` | Get information about one file or folder |
-| `start_download` | Download a file or folder to the server's Downloads directory |
+| `create_download_link` | Mint a short-lived signed zero-disk HTTP Range streaming link for a file |
+| `start_download` | Download a file or folder to the server's Downloads directory or an allowlisted `targetDir` |
 | `list_downloads` | Check local download progress and paths |
 | `control_downloads` | Pause, resume, or cancel local downloads |
 | `list_cloud_tasks` | List Quark cloud tasks with status counts |
@@ -165,12 +168,20 @@ Check account capacity:
 curl http://localhost:3000/account
 ```
 
-Download a file or folder:
+Mint an external streaming link (works with browsers, `aria2c`, `curl`, and `VLC` without `412` errors):
+
+```bash
+curl -X POST http://localhost:3000/downloads/links \
+  -H "Content-Type: application/json" \
+  -d '{"fid":"<file-fid>"}'
+```
+
+Download a file or folder to the server (with optional `targetDir`):
 
 ```bash
 curl -X POST http://localhost:3000/downloads \
   -H "Content-Type: application/json" \
-  -d '{"fid":"<file-or-folder-fid>"}'
+  -d '{"fid":"<file-or-folder-fid>","targetDir":"movies/2026"}'
 ```
 
 Check download progress:
@@ -200,9 +211,9 @@ guide, see [docs/api.md](docs/api.md).
 
 | Location | Contents |
 | --- | --- |
-| `./downloads` | Files downloaded from Quark; this is the folder to mount or share on your host |
+| `./downloads` | Default directory for local server downloads; mount additional folders via `QUARK_DOWNLOAD_DIRS` if needed |
 | `./wine-data-spark` | Quark login session and client settings — keep this to stay signed in |
-| `app-data` Docker volume | API settings and task history (`kv.sqlite3`) |
+| `app-data` Docker volume | API settings, task history, and persisted link-signing secret (`kv.sqlite3`) |
 
 A local download is finished only when its status is `finish`. Downloading a
 folder queues the whole folder tree, including all subfolders.
@@ -219,7 +230,10 @@ docker compose up -d
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `SERVER_PORT` | `3000` | Port for the API, MCP, OpenAPI docs, and noVNC |
+| `SERVER_PORT` | `3000` | Port for the API, MCP, OpenAPI docs, `/dl` streams, and noVNC |
+| `PUBLIC_BASE_URL` | *(auto)* | External base origin for `/dl/<token>/<filename>` URLs |
+| `QUARK_LINK_TTL_SECONDS` | `3600` | Default lifetime in seconds for signed streaming download links |
+| `QUARK_DOWNLOAD_DIRS` | *(empty)* | Extra allowlisted download mounts mapped to Wine drives (e.g. `media=/media`) |
 | `DOCKER_MEMORY` | `768m` | Container memory limit |
 | `DOCKER_CPUS` | `2.0` | Container CPU limit |
 | `DOCKER_SHM_SIZE` | `256m` | Shared memory size used by the Quark client |
@@ -280,7 +294,8 @@ Change the web port by setting `SERVER_PORT=8080` in `.env`, then run
 
 - **This service has no built-in authentication.** Do not expose port 3000
   directly to the public internet. Use a trusted LAN, a VPN such as Tailscale or
-  WireGuard, or a reverse proxy with authentication.
+  WireGuard, or a reverse proxy with authentication. Signed `/dl/<token>/<filename>`
+  links carry their own expiration token and never expose your Quark cookies.
 - `./wine-data-spark` contains your Quark login session. Treat it like a
   secret and do not share it.
 - One container runs one Quark account. For multiple accounts, run separate

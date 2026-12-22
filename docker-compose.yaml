@@ -15,6 +15,10 @@ services:
       MESA_LOADER_DRIVER_OVERRIDE: "${MESA_LOADER_DRIVER_OVERRIDE:-}"
       QUARK_RUNTIME: "${QUARK_RUNTIME:-spark}"
       SERVER_PORT: "3000"
+      PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:-}"
+      QUARK_LINK_SECRET: "${QUARK_LINK_SECRET:-}"
+      QUARK_LINK_TTL_SECONDS: "${QUARK_LINK_TTL_SECONDS:-3600}"
+      QUARK_DOWNLOAD_DIRS: "${QUARK_DOWNLOAD_DIRS:-}"
       CDP_PROXY_PORT: "9223"
       QUARK_AUTOSTART: "${QUARK_AUTOSTART:-true}"
       BUN_JSC_FORCE_RAM_SIZE: "${BUN_JSC_FORCE_RAM_SIZE:-268435456}"
@@ -34,13 +38,15 @@ services:
       CLIENT_STOP_WHEN_LOGGED_OUT: "${CLIENT_STOP_WHEN_LOGGED_OUT:-true}"
 
     ports:
-      # Public API + manager API + OpenAPI docs + MCP + noVNC page.
+      # Public API + manager API + OpenAPI docs + MCP + streaming links + noVNC page.
       - "${SERVER_PORT:-3000}:3000"
     volumes:
       # Spark runtime data and downloads directory.
       - ./wine-data-spark:/opt/spark-bottle/drive_c/users/wineuser/Application Data/quark-cloud-drive
       - ./downloads:/opt/spark-bottle/drive_c/users/wineuser/Downloads
-      # The KV store (task/download history) survives container restarts.
+      # Optional extra host mounts for `targetDir` (pair with QUARK_DOWNLOAD_DIRS="media=/media"):
+      # - /mnt/nas:/media
+      # The KV store (task/download history + link signing secret) survives container restarts.
       - app-data:/opt/quark-app/data
 
     security_opt:

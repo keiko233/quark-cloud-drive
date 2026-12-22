@@ -9,7 +9,8 @@
 
 **把夸克网盘装进 Docker。** 本项目在容器中运行夸克网盘桌面客户端，并对外提供
 清爽的 **REST / OpenAPI 接口**和 **MCP 服务器**。你可以用脚本、接口客户端或 AI 助手
-浏览网盘、把文件和文件夹下载到自己的服务器、管理云端任务，以及转存分享链接。
+浏览网盘、签发外部零落盘 HTTP Range 流式直链、把文件和文件夹下载到自己的服务器、
+管理云端任务，以及转存分享链接。
 
 不需要桌面环境、不需要显卡，也不需要一直开着浏览器窗口。夸克客户端空闲时会
 自动休眠，收到请求后再自动唤醒。
@@ -20,10 +21,11 @@
 - **扫码登录** — 用夸克 App 扫一次码即可，本项目不会保存你的密码。
 - **REST + OpenAPI** — 所有操作都是简单的 JSON 接口，并附带可交互的接口文档。
 - **MCP 服务器** — 支持 Claude Code、Cursor 等兼容 MCP 的客户端，地址为 `http://<主机>:3000/mcp`。
-- **本地下载** — 把任意文件或文件夹下载到宿主机的 `./downloads`，支持暂停、继续和取消。
+- **零落盘流式直链** — 签发带时效签名的 `/dl/<token>/<filename>` 流式链接，完整支持 `206 Range` 断点续传与拖拽起播，可直接交给浏览器、`aria2c`、`curl` 或 `VLC`/`IINA`/`PotPlayer` 使用，且传输期间夸克客户端可照常自动休眠。
+- **支持多挂载目录的本地下载** — 把任意文件或文件夹下载到宿主机的 `./downloads`（或通过 `targetDir` 与 `QUARK_DOWNLOAD_DIRS` 定向到其他挂载目录），支持暂停、继续和取消。
 - **云端任务管理** — 查看、恢复或删除夸克离线下载、云保存等任务。
 - **分享转存** — 把 `pan.quark.cn` 分享链接保存到自己的网盘，可填写提取码和目标文件夹。
-- **低空闲占用** — 空闲时约占用 60–80 MiB 内存；REST 和 MCP 保持在线，需要时自动唤醒客户端。
+- **低空闲占用** — 空闲时约占用 60–80 MiB 内存；REST、MCP 与已签发的 `/dl` 流保持在线，仅在需要刷新凭证时自动唤醒客户端。
 - **登录状态持久化** — 登录会话、设置和任务历史在容器重启后仍然保留。
 
 ## 快速开始
@@ -122,7 +124,8 @@ claude mcp add --transport http quark-cloud-drive http://localhost:3000/mcp
 添加后可以这样向 AI 助手提问：
 
 - “列出我夸克网盘里的文件。”
-- “把 `电影` 文件夹下载到服务器上。”
+- “给我生成一个 `demo.mp4` 的外部流式下载直链。”
+- “把 `电影` 文件夹下载到服务器的 `movies/2026` 目录。”
 - “把这个分享链接转存到我的网盘：`https://pan.quark.cn/s/...`”
 - “还有哪些云端任务在运行？”
 
@@ -135,7 +138,8 @@ claude mcp add --transport http quark-cloud-drive http://localhost:3000/mcp
 | `get_account` | 查看网盘已用容量和总容量 |
 | `list_files` | 列出某个文件夹（`fid=0` 为根目录） |
 | `get_file` | 查看单个文件或文件夹的信息 |
-| `start_download` | 把文件或文件夹下载到服务器的 Downloads 目录 |
+| `create_download_link` | 为单个文件签发零落盘 HTTP Range 流式下载直链 |
+| `start_download` | 把文件或文件夹下载到服务器的 Downloads 目录或白名单 `targetDir` |
 | `list_downloads` | 查看本地下载进度和保存路径 |
 | `control_downloads` | 暂停、继续或取消本地下载 |
 | `list_cloud_tasks` | 列出夸克云端任务及状态统计 |
@@ -159,12 +163,20 @@ curl "http://localhost:3000/files?fid=0"
 curl http://localhost:3000/account
 ```
 
-下载文件或文件夹：
+生成外部流式下载直链（可直接用于浏览器、`aria2c`、`curl`、`VLC` 等，不会触发夸克 CDN `412`）：
+
+```bash
+curl -X POST http://localhost:3000/downloads/links \
+  -H "Content-Type: application/json" \
+  -d '{"fid":"<文件fid>"}'
+```
+
+把文件或文件夹下载到服务器本地（可选指定 `targetDir`）：
 
 ```bash
 curl -X POST http://localhost:3000/downloads \
   -H "Content-Type: application/json" \
-  -d '{"fid":"<文件或文件夹的fid>"}'
+  -d '{"fid":"<文件或文件夹的fid>","targetDir":"movies/2026"}'
 ```
 
 查看下载进度：
@@ -194,9 +206,9 @@ curl -X POST http://localhost:3000/share-imports \
 
 | 位置 | 内容 |
 | --- | --- |
-| `./downloads` | 从夸克网盘下载的文件，也是你在宿主机上挂载或共享的目录 |
+| `./downloads` | 默认本地下载目录；如需定向到其他挂载卷可配置 `QUARK_DOWNLOAD_DIRS` |
 | `./wine-data-spark` | 夸克登录会话和客户端设置 — 请保留，否则需要重新扫码 |
-| `app-data` Docker 卷 | API 设置和任务历史（`kv.sqlite3`） |
+| `app-data` Docker 卷 | API 设置、任务历史与直链签名密钥（`kv.sqlite3`） |
 
 本地下载只有在状态变成 `finish` 后才算完成。下载文件夹会同时下载整个文件夹树，
 包括所有子文件夹。
@@ -213,7 +225,10 @@ docker compose up -d
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `SERVER_PORT` | `3000` | API、MCP、OpenAPI 文档和 noVNC 使用的端口 |
+| `SERVER_PORT` | `3000` | API、MCP、OpenAPI 文档、`/dl` 流式链接和 noVNC 使用的端口 |
+| `PUBLIC_BASE_URL` | *(自动推导)* | 生成 `/dl/<token>/<filename>` 绝对链接时使用的外部访问地址 |
+| `QUARK_LINK_TTL_SECONDS` | `3600` | 流式下载直链的默认有效时长（秒） |
+| `QUARK_DOWNLOAD_DIRS` | *(空)* | 额外允许下载的挂载目录白名单并映射独立 Wine 盘符（例如 `media=/media`） |
 | `DOCKER_MEMORY` | `768m` | 容器内存上限 |
 | `DOCKER_CPUS` | `2.0` | 容器 CPU 上限 |
 | `DOCKER_SHM_SIZE` | `256m` | 夸克客户端使用的共享内存大小 |
@@ -271,7 +286,8 @@ docker compose down
 ## 安全说明
 
 - **服务本身没有内置鉴权。** 不要把 3000 端口直接暴露到公网。请放在可信局域网、
-  Tailscale / WireGuard 等 VPN 之后，或使用带认证的反向代理。
+  Tailscale / WireGuard 等 VPN 之后，或使用带认证的反向代理。`/dl/<token>/<filename>`
+  流式链接自带独立过期签名，不会对外暴露夸克账号 Cookie。
 - `./wine-data-spark` 包含你的夸克登录会话，请像保护密码一样保护它，
   不要分享给他人。
 - 一个容器对应一个夸克账号。需要多账号时，请运行多个容器，并使用不同的

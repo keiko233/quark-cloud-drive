@@ -23,5 +23,5 @@
     "resolveJsonModule": true,
     "forceConsistentCasingInFileNames": true
   },
-  "exclude": ["node_modules", "data", "**/data"]
+  "exclude": ["node_modules", "data", "**/data", "web"]
 }

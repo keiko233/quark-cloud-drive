@@ -87,6 +87,10 @@ export function clearDownloadTargetCache(): void {
   lastPuusFlushAt = 0;
 }
 
+export function deleteCachedDownloadTarget(fid: string): void {
+  targetCache.delete(fid);
+}
+
 export function getCachedDownloadTarget(
   fid: string,
   nowMs = Date.now(),

@@ -9,6 +9,8 @@ import {
   controlDownloads,
   cookieStore,
   createDirectQuarkTransport,
+  createFolder,
+  deleteFiles,
   getAccount,
   getFile,
   getOperationQueue,
@@ -21,10 +23,12 @@ import {
   listFiles,
   loginStatus,
   loginStatusCache,
+  moveFiles,
   prepareDownloadLink,
   probeQuarkLogin,
   QuarkApiError,
   readLoginStateRaw,
+  renameFile,
   saveShare,
   startDownload,
   updateRuntimeConfig,
@@ -128,6 +132,62 @@ export const driveProcedures = {
     query: Parameters<typeof getFile>[0],
     _opts?: ProcedureCallOptions,
   ) => runProcedure(() => withDriveSession(() => getFile(query))),
+
+  renameFile: (
+    body: Parameters<typeof renameFile>[0],
+    opts?: ProcedureCallOptions,
+  ) =>
+    runProcedure(() =>
+      withDriveSession(() =>
+        getOperationQueue().run(
+          "renameFile",
+          { signal: opts?.signal },
+          () => renameFile(body),
+        )
+      )
+    ),
+
+  moveFiles: (
+    body: Parameters<typeof moveFiles>[0],
+    opts?: ProcedureCallOptions,
+  ) =>
+    runProcedure(() =>
+      withDriveSession(() =>
+        getOperationQueue().run(
+          "moveFiles",
+          { signal: opts?.signal },
+          () => moveFiles(body),
+        )
+      )
+    ),
+
+  createFolder: (
+    body: Parameters<typeof createFolder>[0],
+    opts?: ProcedureCallOptions,
+  ) =>
+    runProcedure(() =>
+      withDriveSession(() =>
+        getOperationQueue().run(
+          "createFolder",
+          { signal: opts?.signal },
+          () => createFolder(body),
+        )
+      )
+    ),
+
+  deleteFiles: (
+    body: Parameters<typeof deleteFiles>[0],
+    opts?: ProcedureCallOptions,
+  ) =>
+    runProcedure(() =>
+      withDriveSession(() =>
+        getOperationQueue().run(
+          "deleteFiles",
+          { signal: opts?.signal },
+          () => deleteFiles(body),
+        )
+      )
+    ),
 
   startDownload: (
     body: Parameters<typeof startDownload>[0],
@@ -460,6 +520,62 @@ export const apiRoutes = new Elysia({ name: "quark-api" })
       detail: {
         tags: ["Drive"],
         description: clientContract.getFile.description,
+      },
+    },
+  )
+
+  .post(
+    clientContract.renameFile.path,
+    ({ body, request }) =>
+      driveProcedures.renameFile(body, { signal: request.signal }),
+    {
+      body: clientContract.renameFile.body,
+      response: clientContract.renameFile.output,
+      detail: {
+        tags: ["Drive"],
+        description: clientContract.renameFile.description,
+      },
+    },
+  )
+
+  .post(
+    clientContract.moveFiles.path,
+    ({ body, request }) =>
+      driveProcedures.moveFiles(body, { signal: request.signal }),
+    {
+      body: clientContract.moveFiles.body,
+      response: clientContract.moveFiles.output,
+      detail: {
+        tags: ["Drive"],
+        description: clientContract.moveFiles.description,
+      },
+    },
+  )
+
+  .post(
+    clientContract.createFolder.path,
+    ({ body, request }) =>
+      driveProcedures.createFolder(body, { signal: request.signal }),
+    {
+      body: clientContract.createFolder.body,
+      response: clientContract.createFolder.output,
+      detail: {
+        tags: ["Drive"],
+        description: clientContract.createFolder.description,
+      },
+    },
+  )
+
+  .post(
+    clientContract.deleteFiles.path,
+    ({ body, request }) =>
+      driveProcedures.deleteFiles(body, { signal: request.signal }),
+    {
+      body: clientContract.deleteFiles.body,
+      response: clientContract.deleteFiles.output,
+      detail: {
+        tags: ["Drive"],
+        description: clientContract.deleteFiles.description,
       },
     },
   )

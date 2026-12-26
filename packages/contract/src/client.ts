@@ -1,6 +1,8 @@
 import { z } from "zod";
 import {
   ClientEventSchema,
+  QuarkCreateFolderResultSchema,
+  QuarkDeleteFilesResultSchema,
   QuarkDownloadControlResultSchema,
   QuarkDownloadLinkSchema,
   QuarkDownloadOperationSchema,
@@ -9,6 +11,8 @@ import {
   QuarkFileInfoSchema,
   QuarkFileListSchema,
   QuarkLoginStatusSchema,
+  QuarkMoveFilesResultSchema,
+  QuarkRenameFileResultSchema,
   SetLoginCookieInputSchema,
   SetLoginCookieResultSchema,
   QuarkShareImportSchema,
@@ -162,6 +166,63 @@ export const clientContract = {
     }).strict(),
     output: QuarkFileInfoSchema,
     mcp: { tool: true, readOnlyHint: true },
+  },
+
+  renameFile: {
+    method: "POST",
+    path: "/files/rename",
+    description: "Rename a file or folder by `fid` via Quark's file/rename API.",
+    body: z.object({
+      fid: z.string().trim().min(1),
+      name: z.string().trim().min(1).describe(
+        "New file or folder name (must not contain `/` or `\\`).",
+      ),
+      raw: RawOptionSchema,
+    }).strict(),
+    output: QuarkRenameFileResultSchema,
+    mcp: { tool: true, readOnlyHint: false },
+  },
+
+  moveFiles: {
+    method: "POST",
+    path: "/files/move",
+    description:
+      "Move one or more files or folders (`fids`) into destination folder `toFid`.",
+    body: z.object({
+      fids: z.array(z.string().trim().min(1)).min(1),
+      toFid: z.string().trim().min(1),
+      raw: RawOptionSchema,
+    }).strict(),
+    output: QuarkMoveFilesResultSchema,
+    mcp: { tool: true, readOnlyHint: false },
+  },
+
+  createFolder: {
+    method: "POST",
+    path: "/files/mkdir",
+    description:
+      "Create a new folder under `parentFid` (defaults to the drive root `0`).",
+    body: z.object({
+      parentFid: z.string().trim().min(1).optional(),
+      name: z.string().trim().min(1).describe(
+        "New folder name (must not contain `/` or `\\`).",
+      ),
+      raw: RawOptionSchema,
+    }).strict(),
+    output: QuarkCreateFolderResultSchema,
+    mcp: { tool: true, readOnlyHint: false },
+  },
+
+  deleteFiles: {
+    method: "POST",
+    path: "/files/delete",
+    description: "Delete one or more files or folders by `fids`.",
+    body: z.object({
+      fids: z.array(z.string().trim().min(1)).min(1),
+      raw: RawOptionSchema,
+    }).strict(),
+    output: QuarkDeleteFilesResultSchema,
+    mcp: { tool: true, readOnlyHint: false },
   },
 
   startDownload: {

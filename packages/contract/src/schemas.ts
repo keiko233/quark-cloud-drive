@@ -145,6 +145,46 @@ export const QuarkFileInfoSchema = z.object({
   raw: RawObjectSchema.optional(),
 });
 
+// ─── File management ─────────────────────────────────────────────────────────
+
+export const QuarkRenameFileResultSchema = z.object({
+  fid: z.string().describe("Quark id of the renamed file or folder."),
+  name: z.string().describe("Updated file or folder name."),
+  raw: RawObjectSchema.optional(),
+});
+
+export const QuarkMoveFilesResultSchema = z.object({
+  taskId: z.string().nullable().describe(
+    "Quark async task id when the move runs asynchronously, or null when completed synchronously.",
+  ),
+  fids: z.array(z.string()).describe("File or folder ids submitted for move."),
+  toFid: z.string().describe("Destination parent folder id."),
+  finished: z.boolean().describe(
+    "True when Quark reported the move as finished or completed synchronously.",
+  ),
+  raw: RawObjectSchema.optional(),
+});
+
+export const QuarkCreateFolderResultSchema = z.object({
+  fid: z.string().describe("Quark id of the created folder."),
+  name: z.string().describe("Name of the created folder."),
+  parentFid: z.string().describe(
+    "Quark id of the parent folder. `0` means the drive root.",
+  ),
+  raw: RawObjectSchema.optional(),
+});
+
+export const QuarkDeleteFilesResultSchema = z.object({
+  taskId: z.string().nullable().describe(
+    "Quark async task id when deletion runs asynchronously, or null when completed synchronously.",
+  ),
+  fids: z.array(z.string()).describe("File or folder ids submitted for deletion."),
+  finished: z.boolean().describe(
+    "True when Quark reported the deletion as finished or completed synchronously.",
+  ),
+  raw: RawObjectSchema.optional(),
+});
+
 // ─── Cloud tasks (transport center) ──────────────────────────────────────────
 
 /** Numeric `status` codes used by `/1/clouddrive/task/*`. */
@@ -598,6 +638,10 @@ export type ClientEvent = z.infer<typeof ClientEventSchema>;
 export type QuarkFileListItem = z.infer<typeof QuarkFileListItemSchema>;
 export type QuarkFileList = z.infer<typeof QuarkFileListSchema>;
 export type QuarkFileInfo = z.infer<typeof QuarkFileInfoSchema>;
+export type QuarkRenameFileResult = z.infer<typeof QuarkRenameFileResultSchema>;
+export type QuarkMoveFilesResult = z.infer<typeof QuarkMoveFilesResultSchema>;
+export type QuarkCreateFolderResult = z.infer<typeof QuarkCreateFolderResultSchema>;
+export type QuarkDeleteFilesResult = z.infer<typeof QuarkDeleteFilesResultSchema>;
 export type QuarkLoginStatus = z.infer<typeof QuarkLoginStatusSchema>;
 export type QuarkUserInfo = z.infer<typeof QuarkUserInfoSchema>;
 export type QuarkTask = z.infer<typeof QuarkTaskSchema>;

@@ -28,6 +28,10 @@ All examples assume the service is running at `http://localhost:3000`.
 | `GET` | `/account` | Used and total drive capacity | `get_account` |
 | `GET` | `/files?fid=0` | List a folder | `list_files` |
 | `GET` | `/files/info?fid=…` | Get one file or folder | `get_file` |
+| `POST` | `/files/rename` | Rename a file or folder | `rename_file` |
+| `POST` | `/files/move` | Move files or folders | `move_files` |
+| `POST` | `/files/mkdir` | Create a folder | `create_folder` |
+| `POST` | `/files/delete` | Delete files or folders | `delete_files` |
 | `POST` | `/downloads` | Queue a local download (with optional `targetDir`) | `start_download` |
 | `POST` | `/downloads/links` | Mint a signed zero-disk HTTP Range stream URL | `create_download_link` |
 | `GET` | `/dl/:token/:filename` | Stream file bytes (`200` / `206 Range`, `HEAD`) | — |
@@ -106,6 +110,52 @@ curl "http://localhost:3000/files/info?fid=<fid>"
 
 Returns `name`, `dir`, `dirFid` (parent folder), size, type, and modification
 time.
+
+### Rename a file or folder
+
+```bash
+curl -X POST http://localhost:3000/files/rename \
+  -H "Content-Type: application/json" \
+  -d '{"fid":"<fid>","name":"new-name.mp4"}'
+```
+
+Returns `{ fid, name }` (plus optional `raw`). Names cannot be empty, `.`,
+`..`, or contain path separators (`/` or `\`).
+
+### Move files or folders
+
+```bash
+curl -X POST http://localhost:3000/files/move \
+  -H "Content-Type: application/json" \
+  -d '{"fids":["<fid-1>","<fid-2>"],"toFid":"<dest-folder-fid>"}'
+```
+
+Returns `{ taskId, fids, toFid, finished }` (plus optional `raw`). When Quark
+completes the move synchronously, `taskId` is `null` and `finished` is `true`.
+
+### Create a folder
+
+```bash
+curl -X POST http://localhost:3000/files/mkdir \
+  -H "Content-Type: application/json" \
+  -d '{"parentFid":"0","name":"New Folder"}'
+```
+
+`parentFid` is optional and defaults to `"0"` (drive root). Returns
+`{ fid, name, parentFid }` (plus optional `raw`). Names cannot be empty, `.`,
+`..`, or contain path separators (`/` or `\`).
+
+### Delete files or folders
+
+```bash
+curl -X POST http://localhost:3000/files/delete \
+  -H "Content-Type: application/json" \
+  -d '{"fids":["<fid-1>","<fid-2>"]}'
+```
+
+Returns `{ taskId, fids, finished }` (plus optional `raw`). When Quark
+completes the deletion synchronously, `taskId` is `null` and `finished` is
+`true`.
 
 ## Streaming download links (external direct links)
 

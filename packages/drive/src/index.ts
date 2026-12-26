@@ -2,12 +2,17 @@
 export {
   captureQuarkDownloadAuth,
   clearDownloadTargetCache,
+  createFolder,
+  deleteCachedDownloadTarget,
+  deleteFiles,
   getCachedDownloadTarget,
   listDownloads,
   hasActiveDownloads,
   getFile,
   fetchQuarkTaskCounts,
+  moveFiles,
   prepareDownloadLink,
+  renameFile,
   resolveStreamDownloadTarget,
   saveShare,
   setCachedDownloadTarget,
@@ -24,7 +29,11 @@ export {
 export type {
   CachedDownloadTarget,
   CreateDownloadLinkInput,
+  CreateFolderInput,
+  DeleteFilesInput,
+  MoveFilesInput,
   PreparedDownloadLink,
+  RenameFileInput,
   ResolveStreamTargetOptions,
 } from "./actions/index.ts";
 export {

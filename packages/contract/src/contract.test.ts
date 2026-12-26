@@ -5,6 +5,8 @@ import {
 import { test } from "bun:test";
 import { clientContract } from "./client.ts";
 import {
+  QuarkCreateFolderResultSchema,
+  QuarkDeleteFilesResultSchema,
   QuarkDownloadControlResultSchema,
   QuarkDownloadLinkSchema,
   QuarkDownloadQueueSchema,
@@ -12,6 +14,8 @@ import {
   QuarkFileInfoSchema,
   QuarkFileListSchema,
   QuarkLoginStatusSchema,
+  QuarkMoveFilesResultSchema,
+  QuarkRenameFileResultSchema,
   QuarkShareUrlSchema,
   QuarkTaskListSchema,
   QuarkUpdateTaskResultSchema,
@@ -258,4 +262,55 @@ test("raw option accepts boolean and query-string forms", () => {
   assertEquals(RawOptionSchema.parse("1"), true);
   assertEquals(RawOptionSchema.parse("0"), false);
   assertEquals(RawOptionSchema.parse(undefined), undefined);
+});
+
+test("file management schemas and route contracts round-trip", () => {
+  assertEquals(clientContract.renameFile.path, "/files/rename");
+  assertEquals(clientContract.renameFile.body.safeParse({ fid: "f1", name: "a.mp4" }).success, true);
+  assertEquals(clientContract.renameFile.body.safeParse({ fid: "", name: "a.mp4" }).success, false);
+  assertEquals(
+    QuarkRenameFileResultSchema.parse({ fid: "f1", name: "a.mp4" }).name,
+    "a.mp4",
+  );
+
+  assertEquals(clientContract.moveFiles.path, "/files/move");
+  assertEquals(clientContract.moveFiles.body.safeParse({ fids: ["f1"], toFid: "0" }).success, true);
+  assertEquals(clientContract.moveFiles.body.safeParse({ fids: [], toFid: "0" }).success, false);
+  assertEquals(
+    QuarkMoveFilesResultSchema.parse({
+      taskId: null,
+      fids: ["f1"],
+      toFid: "0",
+      finished: true,
+    }).finished,
+    true,
+  );
+
+  assertEquals(clientContract.createFolder.path, "/files/mkdir");
+  assertEquals(clientContract.createFolder.body.safeParse({ name: "Docs" }).success, true);
+  assertEquals(
+    clientContract.createFolder.body.safeParse({ parentFid: "dir-1", name: "Docs" }).success,
+    true,
+  );
+  assertEquals(clientContract.createFolder.body.safeParse({ name: "   " }).success, false);
+  assertEquals(
+    QuarkCreateFolderResultSchema.parse({
+      fid: "dir-2",
+      name: "Docs",
+      parentFid: "dir-1",
+    }).parentFid,
+    "dir-1",
+  );
+
+  assertEquals(clientContract.deleteFiles.path, "/files/delete");
+  assertEquals(clientContract.deleteFiles.body.safeParse({ fids: ["f1"] }).success, true);
+  assertEquals(clientContract.deleteFiles.body.safeParse({ fids: [] }).success, false);
+  assertEquals(
+    QuarkDeleteFilesResultSchema.parse({
+      taskId: "del-1",
+      fids: ["f1"],
+      finished: false,
+    }).taskId,
+    "del-1",
+  );
 });

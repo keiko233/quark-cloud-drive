@@ -54,6 +54,8 @@ test("MCP exposes only drive tools with flat arguments; the URL-only v1 REST rou
     "control_cloud_tasks",
     "control_downloads",
     "create_download_link",
+    "create_folder",
+    "delete_files",
     "get_account",
     "get_file",
     "get_share_import",
@@ -62,6 +64,8 @@ test("MCP exposes only drive tools with flat arguments; the URL-only v1 REST rou
     "list_files",
     "login_qr_code",
     "login_status",
+    "move_files",
+    "rename_file",
     "save_share",
     "set_login_cookie",
     "start_download",
@@ -89,6 +93,10 @@ test("MCP exposes only drive tools with flat arguments; the URL-only v1 REST rou
   const spec = await specRes.json() as { info?: { title?: string }; paths?: Record<string, unknown> };
   assertEquals(spec.info?.title, "Quark Cloud Drive API");
   assert(spec.paths?.["/files"], "OpenAPI spec missing /files");
+  assert(spec.paths?.["/files/rename"], "OpenAPI spec missing /files/rename");
+  assert(spec.paths?.["/files/move"], "OpenAPI spec missing /files/move");
+  assert(spec.paths?.["/files/mkdir"], "OpenAPI spec missing /files/mkdir");
+  assert(spec.paths?.["/files/delete"], "OpenAPI spec missing /files/delete");
   assert(spec.paths?.["/downloads/links"], "OpenAPI spec missing /downloads/links");
   assert(spec.paths?.["/manager/status"], "OpenAPI spec missing /manager/status");
   const invalid = await tool("start_download", { query: { fid: "wrong-shape" } });
@@ -171,6 +179,28 @@ test("MCP and REST share native downloads, targetDir routing, streaming links, a
         case "/1/clouddrive/file/info":
           data = { fid: "file-1", file_name: "example.txt", size: 64, pdir_fid: "0", file_type: 1, dir: false };
           break;
+        case "/1/clouddrive/file/rename":
+          data = { fid: argument.body?.fid, file_name: argument.body?.file_name };
+          break;
+        case "/1/clouddrive/file/move":
+          assertEquals(argument.body?.action_type, 1);
+          assertEquals(argument.body?.exclude_fids, []);
+          data = { task_id: "move-1", finish: false };
+          break;
+        case "/1/clouddrive/file":
+          assertEquals(argument.body?.dir_path, "");
+          assertEquals(argument.body?.dir_init_lock, false);
+          data = {
+            fid: "folder-new",
+            file_name: argument.body?.file_name,
+            pdir_fid: argument.body?.pdir_fid,
+          };
+          break;
+        case "/1/clouddrive/file/delete":
+          assertEquals(argument.body?.action_type, 2);
+          assertEquals(argument.body?.exclude_fids, []);
+          data = { task_id: "", finish: true };
+          break;
         case "/1/clouddrive/file/download":
           data = [{
             fid: "file-1",
@@ -241,6 +271,40 @@ test("MCP and REST share native downloads, targetDir routing, streaming links, a
     const queue = await http("/downloads?taskId=901");
     assertEquals(queue.tasks.map((item: { taskId: string }) => item.taskId), ["901"]);
     assertEquals(queue.tasks[0].status, "running");
+
+    const renamed = await tool("rename_file", { fid: "file-1", name: "renamed.txt" });
+    assert(!renamed.isError, JSON.stringify(renamed.content));
+    assertEquals(renamed.structuredContent, { fid: "file-1", name: "renamed.txt" });
+
+    const badRename = await tool("rename_file", { fid: "file-1", name: "a/b.txt" });
+    assertEquals(badRename.isError, true);
+    assertEquals(badRename.structuredContent.code, "BAD_REQUEST");
+
+    const moved = await http("/files/move", { fids: ["file-1"], toFid: "folder-new" });
+    assertEquals(moved, {
+      taskId: "move-1",
+      fids: ["file-1"],
+      toFid: "folder-new",
+      finished: false,
+    });
+
+    const created = await http("/files/mkdir", { name: "Archive" });
+    assertEquals(created, { fid: "folder-new", name: "Archive", parentFid: "0" });
+
+    const badMkdir = await app.handle(new Request("http://localhost:3000/files/mkdir", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "bad\\name" }),
+    }));
+    assertEquals(badMkdir.status, 400);
+
+    const deleted = await tool("delete_files", { fids: ["file-1"] });
+    assert(!deleted.isError, JSON.stringify(deleted.content));
+    assertEquals(deleted.structuredContent, {
+      taskId: null,
+      fids: ["file-1"],
+      finished: true,
+    });
 
     const save = await tool("save_share", {
       url: "https://pan.quark.cn/s/example?pwd=1234",

@@ -10,6 +10,7 @@ export default defineConfig({
     paraglideVitePlugin({
       project: "./project.inlang",
       outdir: "./src/paraglide",
+      outputStructure: "locale-modules",
       strategy: ["localStorage", "preferredLanguage", "baseLocale"],
       localStorageKey: "quark-web-locale",
       emitTsDeclarations: true,

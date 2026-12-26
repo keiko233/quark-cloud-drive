@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { processManager, startCdpProxy } from "@quark/manager";
 import { IS_HEADLESS_MODE, LAUNCH_SCRIPT, log, QUARK_AUTOSTART, QUARK_MODE, RECONNECT_INTERVAL_MS, WINE_BIN } from "@quark/config";
-import { attachStoreHooks, cookieStore, kvStore } from "@quark/drive";
+import { attachStoreHooks, cookieStore, kvStore, nativeDownloader } from "@quark/drive";
 import { autoWakeBlockReason, isCdpReachable, waitForCdpReady } from "./monitor/wake.ts";
 import { startService } from "./rpc/index.ts";
 import { sleeper } from "./rpc/runtime.ts";
@@ -23,6 +23,7 @@ export async function bootstrap(options: BootstrapOptions = {}): Promise<void> {
   });
 
   if (IS_HEADLESS_MODE) {
+    await nativeDownloader.load();
     log.info(
       `QUARK_MODE=${QUARK_MODE}: pure-Bun headless mode active (skipping Wine, Xvfb, and CDP proxy)`,
     );

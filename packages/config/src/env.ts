@@ -226,6 +226,11 @@ export const QUARK_MODE: QuarkMode =
 export const IS_HEADLESS_MODE = QUARK_MODE === "headless";
 /** Optional initial `.quark.cn` Cookie header for zero-touch `QUARK_MODE=headless` boot. */
 export const QUARK_COOKIE = (env["QUARK_COOKIE"] ?? "").trim();
+/** Maximum concurrent HTTP Range connections per file in `QUARK_MODE=headless` (1..16). */
+export const QUARK_HEADLESS_CONCURRENCY = Math.min(
+  16,
+  Math.max(1, Math.trunc(envInt("QUARK_HEADLESS_CONCURRENCY", 4))),
+);
 
 export const QUARK_AUTOSTART = envBool("QUARK_AUTOSTART", !IS_HEADLESS_MODE);
 

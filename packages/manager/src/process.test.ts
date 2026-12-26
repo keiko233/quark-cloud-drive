@@ -1,4 +1,7 @@
 import { deepStrictEqual as assertEquals } from "node:assert/strict";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "bun:test";
 import {
   isOwnProcessGroup,
@@ -112,6 +115,76 @@ test("isQuarkOrWineProcess catches plugplay.exe, winedevice.exe, and Wine helper
   );
   assertEquals(isQuarkOrWineProcess("bun", "bun --smol run dist/main.js"), false);
   assertEquals(isQuarkOrWineProcess("Xvfb", "Xvfb :0"), false);
+});
+
+test("ProcessManager in headless mode reports running and ignores Wine lifecycle calls", async () => {
+  const pm = new ProcessManager({ headless: true });
+  const initial = await pm.status();
+  assertEquals(initial.state, "running");
+  assertEquals(initial.alive, true);
+  assertEquals(initial.pid, process.pid);
+  assertEquals(initial.counts, { start: 0, stop: 0 });
+
+  for (const status of [await pm.start(), await pm.restart(), await pm.stop()]) {
+    assertEquals(status.state, "running");
+    assertEquals(status.alive, true);
+    assertEquals(status.counts, { start: 0, stop: 0 });
+  }
+});
+
+test("ProcessManager resets to stopped when launch script exits non-zero immediately", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "quark-pm-fail-"));
+  const scriptPath = join(dir, "fail-launch.sh");
+  writeFileSync(scriptPath, "#!/bin/sh\necho 'EXE is required' >&2\nexit 1\n");
+  chmodSync(scriptPath, 0o755);
+
+  try {
+    const proc = Bun.spawn(
+      [
+        process.execPath,
+        "-e",
+        `
+          import { ProcessManager } from "./packages/manager/src/process.ts";
+          const pm = new ProcessManager({ headless: false });
+          let message = "";
+          try {
+            await pm.start();
+          } catch (error) {
+            message = error instanceof Error ? error.message : String(error);
+          }
+          const status = await pm.status();
+          console.log(JSON.stringify({ message, status }));
+        `,
+      ],
+      {
+        cwd: process.cwd(),
+        env: {
+          ...process.env,
+          LAUNCH_SCRIPT: scriptPath,
+          XVFB_ONDEMAND: "false",
+          QUARK_CDP_PORT: "59997",
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    const [code, stdout, stderr] = await Promise.all([
+      proc.exited,
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ]);
+    assertEquals(code, 0, stderr);
+    const out = JSON.parse(stdout.trim().split("\n").pop()!);
+    if (!out.message.includes("EXE is required")) {
+      throw new Error(`expected stderr error message, got: ${out.message}`);
+    }
+    assertEquals(out.status.state, "stopped");
+    assertEquals(out.status.alive, false);
+    assertEquals(out.status.pid, null);
+    assertEquals(out.status.counts, { start: 0, stop: 0 });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 function assertBetween(value: number, lo: number, hi: number): void {

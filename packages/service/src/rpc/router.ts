@@ -30,7 +30,7 @@ import {
   updateRuntimeConfig,
 } from "@quark/drive";
 import { processManager, streamManagerEvents } from "@quark/manager";
-import { log } from "@quark/config";
+import { IS_HEADLESS_MODE, log } from "@quark/config";
 import { loginQRCode } from "../session/login-qrcode.ts";
 import { resolveRequestBaseOrigin, type RpcContext } from "./context.ts";
 import { sleeper } from "./runtime.ts";
@@ -277,10 +277,11 @@ export const apiRoutes = new Elysia({ name: "quark-api" })
         const status = (await sleeper.status()) ?? (await getSavedRuntimeStatus());
         const config = await getRuntimeConfig();
         if (status) {
-          const login =
-            process.state === "stopped" || process.state === "starting"
-              ? "unknown"
-              : readLoginStateRaw();
+          const login = IS_HEADLESS_MODE
+            ? readLoginStateRaw()
+            : process.state === "stopped" || process.state === "starting"
+            ? "unknown"
+            : readLoginStateRaw();
           return makeRuntimeStatus({
             process,
             login,
@@ -593,6 +594,10 @@ export const apiRoutes = new Elysia({ name: "quark-api" })
     clientContract.manager.start.path,
     () =>
       runProcedure(async () => {
+        if (IS_HEADLESS_MODE) {
+          log.info("headless mode active: skipping Wine client start");
+          return await processManager.status();
+        }
         await clearManualStop();
         await clearLoggedOutStopMarker();
         sleeper.clearDecision();
@@ -611,6 +616,10 @@ export const apiRoutes = new Elysia({ name: "quark-api" })
     clientContract.manager.stop.path,
     () =>
       runProcedure(async () => {
+        if (IS_HEADLESS_MODE) {
+          log.info("headless mode active: skipping Wine client stop");
+          return await processManager.status();
+        }
         // An explicit stop must stick: without this marker the reconnect loop
         // would wake Quark again within seconds.
         await markManualStop();
@@ -629,6 +638,10 @@ export const apiRoutes = new Elysia({ name: "quark-api" })
     clientContract.manager.restart.path,
     () =>
       runProcedure(async () => {
+        if (IS_HEADLESS_MODE) {
+          log.info("headless mode active: skipping Wine client restart");
+          return await processManager.status();
+        }
         await clearManualStop();
         await clearLoggedOutStopMarker();
         sleeper.clearDecision();

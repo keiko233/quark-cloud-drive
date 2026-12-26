@@ -15,6 +15,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { connect as netConnect } from "node:net";
 import type { ProcessState, ServerStatus } from "@quark/contract/schemas";
 import {
+  IS_HEADLESS_MODE,
   LAUNCH_SCRIPT,
   log,
   QUARK_CDP_PORT,
@@ -120,9 +121,15 @@ export class ProcessManager {
   private readonly stopHooks = new Set<() => void | Promise<void>>();
 
   private readonly extraPatterns: string[];
+  private readonly headless: boolean;
 
-  constructor(opts: { extraProcessPatterns?: string[] } = {}) {
+  constructor(opts: { extraProcessPatterns?: string[]; headless?: boolean } = {}) {
     this.extraPatterns = [...(opts.extraProcessPatterns ?? [])];
+    this.headless = opts.headless ?? IS_HEADLESS_MODE;
+    if (this.headless) {
+      this.state = "running";
+      this.startedAt = Date.now();
+    }
   }
 
   /** Register a cleanup callback invoked after Quark stops (manual or idle). */
@@ -200,6 +207,9 @@ export class ProcessManager {
   }
 
   restart(): Promise<ServerStatus> {
+    if (this.headless) {
+      return this.status();
+    }
     return this.serialize(async () => {
       await this.stopProcess();
       return this.startProcess();
@@ -207,6 +217,9 @@ export class ProcessManager {
   }
 
   private async startProcess(): Promise<ServerStatus> {
+    if (this.headless) {
+      return this.status();
+    }
     if (await this.isProcAlive()) {
       if (this.state === "starting" && !(await this.chromiumListening())) {
         return this.status();
@@ -244,16 +257,47 @@ export class ProcessManager {
     this.setState("starting");
     await this.ensureXvfbRunning();
     const cmd = this.buildLaunchCommand();
+    let proc: Bun.Subprocess;
+    let stderrDone: Promise<string>;
     try {
-      this.proc = Bun.spawn([cmd.command, ...cmd.args], {
+      proc = Bun.spawn([cmd.command, ...cmd.args], {
         env: { ...process.env, ...cmd.env },
         stdout: "ignore",
         stderr: "pipe",
       });
-      this.logLauncherExit(this.proc);
+      this.proc = proc;
+      stderrDone = this.logLauncherExit(proc);
     } catch (e) {
+      this.proc = null;
+      this.pgid = null;
+      this.lastLaunchAt = null;
+      this.startedAt = null;
+      await this.stopOwnedXvfb();
+      this.setState("stopped");
       throw new Error(
         `launch-quark failed: ${e instanceof Error ? e.message : e}`,
+      );
+    }
+
+    // Detect immediate launch failures (for example missing EXE/env) before
+    // arming the 60s startup grace window or leaving an orphaned Xvfb behind.
+    const earlyExit = await Promise.race([
+      proc.exited.then((code) => ({ exited: true as const, code })),
+      sleep(200).then(() => ({ exited: false as const, code: null })),
+    ]);
+    if (earlyExit.exited && earlyExit.code !== 0) {
+      const detail = (await Promise.race([
+        stderrDone,
+        sleep(200).then(() => ""),
+      ])).trim();
+      this.proc = null;
+      this.pgid = null;
+      this.lastLaunchAt = null;
+      this.startedAt = null;
+      await this.stopOwnedXvfb();
+      this.setState("stopped");
+      throw new Error(
+        `launch script exited with code ${earlyExit.code}${detail ? `: ${detail}` : ""}`,
       );
     }
 
@@ -272,11 +316,15 @@ export class ProcessManager {
     this.startedAt = Date.now();
     this.lastLaunchAt = Date.now();
     this.counts.start++;
-    log.info(`Quark started (pid=${this.proc.pid} pgid=${this.pgid})`);
+    log.info(`Quark started (pid=${proc.pid} pgid=${this.pgid})`);
     return this.status();
   }
 
   private async stopProcess(): Promise<ServerStatus> {
+    if (this.headless) {
+      log.info("headless mode active: ignoring Wine client stop request");
+      return this.status();
+    }
     log.info("stopping Quark");
     const candidate = this.pgid ??
       (this.proc ? readProcessGroup(this.proc.pid) : null);
@@ -364,6 +412,17 @@ export class ProcessManager {
   }
 
   async status(): Promise<ServerStatus> {
+    if (this.headless) {
+      return {
+        state: "running",
+        pid: process.pid,
+        alive: true,
+        startedAt: this.startedAt,
+        cdpActivityAt: this.lastCdpActivity,
+        counts: { ...this.counts },
+      };
+    }
+
     // `alive` is the externally useful readiness signal, not merely the
     // launcher PID. The launcher may remain alive (or may have exited early)
     // while Chromium/CDP is unavailable.
@@ -438,12 +497,12 @@ export class ProcessManager {
       : null;
   }
 
-  private logLauncherExit(proc: Bun.Subprocess): void {
+  private logLauncherExit(proc: Bun.Subprocess): Promise<string> {
     const stderr = proc.stderr as ReadableStream<Uint8Array>;
     const decoder = new TextDecoder();
     let captured = "";
 
-    void (async () => {
+    const stderrDone = (async () => {
       const reader = stderr.getReader();
       while (true) {
         const { done, value } = await reader.read();
@@ -452,15 +511,29 @@ export class ProcessManager {
           captured += decoder.decode(value, { stream: true });
         }
       }
-    })().catch(() => {});
+      return captured;
+    })().catch(() => captured);
 
-    proc.exited.then((code) => {
+    proc.exited.then(async (code) => {
       if (code === 0) return;
-      const detail = captured.trim();
+      const detail = (await Promise.race([
+        stderrDone,
+        sleep(200).then(() => captured),
+      ])).trim();
       log.warn(
         `launch script exited with code ${code}${detail ? `: ${detail}` : ""}`,
       );
+      if (this.proc === proc && !(await this.chromiumListening())) {
+        this.proc = null;
+        this.pgid = null;
+        this.lastLaunchAt = null;
+        this.startedAt = null;
+        await this.stopOwnedXvfb();
+        this.setState("stopped");
+      }
     }).catch(() => {});
+
+    return stderrDone;
   }
 
   private async listMatchingPids(): Promise<number[]> {

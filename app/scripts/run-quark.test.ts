@@ -14,6 +14,7 @@ import {
   buildXorgConfig,
   deriveGpuBusId,
   findQuarkExecutable,
+  hasAdequateDevShm,
   planWineDownloadMounts,
   wireWineDownloadMounts,
 } from "./run-quark.ts";
@@ -43,15 +44,25 @@ test("buildGpuFlags only enables hardware acceleration with Xorg + DRI", () => {
   }
 });
 
-test("buildQuarkExtraArgs keeps the memory and renderer limits", () => {
+test("buildQuarkExtraArgs keeps memory/renderer limits and avoids size-opt/tmp fallback by default", () => {
   const args = buildQuarkExtraArgs("--disable-gpu", "2");
   expect(args).toContain("--renderer-process-limit=2");
   expect(args).toContain("--disk-cache-size=16777216");
   expect(args).toContain("--media-cache-size=1");
   expect(args).toContain("--num-raster-threads=1");
   expect(args).toContain("--disable-smooth-scrolling");
-  expect(args).toContain("--optimize-for-size");
+  expect(args).toContain("--js-flags=--max-old-space-size=192");
+  expect(args).not.toContain("--optimize-for-size");
+  expect(args).not.toContain("--disable-dev-shm-usage");
   expect(args).toContain("SpareRendererForSitePerProcess");
+
+  const fallback = buildQuarkExtraArgs("--disable-gpu", "2", false);
+  expect(fallback).toContain("--disable-dev-shm-usage");
+});
+
+test("hasAdequateDevShm handles missing paths and size thresholds", () => {
+  expect(hasAdequateDevShm(1, "/nonexistent/shm-path")).toBe(false);
+  expect(hasAdequateDevShm(Number.MAX_SAFE_INTEGER)).toBe(false);
 });
 
 test("findQuarkExecutable skips proxy wrappers", () => {

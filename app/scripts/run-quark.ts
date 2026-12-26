@@ -7,6 +7,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statfsSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -216,13 +217,27 @@ export function buildGpuFlags(useHwXorg: boolean, hasDri: boolean): string {
     --disable-3d-apis`;
 }
 
+export function hasAdequateDevShm(
+  minBytes = 128 * 1024 * 1024,
+  shmPath = "/dev/shm",
+): boolean {
+  try {
+    const st = statfsSync(shmPath);
+    const totalBytes = Number(st.bsize) * Number(st.blocks);
+    return Number.isFinite(totalBytes) && totalBytes >= minBytes;
+  } catch {
+    return false;
+  }
+}
+
 export function buildQuarkExtraArgs(
   gpuFlags: string,
   rendererLimit: string,
+  useDevShm = true,
 ): string {
+  const devShmFlag = useDevShm ? "" : "\n    --disable-dev-shm-usage";
   return `
-    ${gpuFlags}
-    --disable-dev-shm-usage
+    ${gpuFlags}${devShmFlag}
     --disable-background-networking
     --disable-component-update
     --disable-default-apps
@@ -235,7 +250,7 @@ export function buildQuarkExtraArgs(
     --mute-audio
     --disable-smooth-scrolling
     --num-raster-threads=1
-    --js-flags=--optimize-for-size\ --max-old-space-size=192
+    --js-flags=--max-old-space-size=192
     --renderer-process-limit=${rendererLimit}
     --disk-cache-size=16777216
     --media-cache-size=1
@@ -637,9 +652,16 @@ async function main(): Promise<void> {
 
   // Keep background timer/window throttling enabled so minimizing Quark
   // genuinely suspends renderer timers. Cap active renderers at 2.
+  const useDevShm = hasAdequateDevShm();
+  if (!useDevShm) {
+    console.log(
+      "/dev/shm is missing or smaller than 128 MiB; falling back to --disable-dev-shm-usage.",
+    );
+  }
   process.env.QUARK_EXTRA_ARGS = buildQuarkExtraArgs(
     buildGpuFlags(useHwXorg, hasDri),
     process.env.QUARK_RENDERER_LIMIT || "2",
+    useDevShm,
   );
 
   console.log(

@@ -6,6 +6,7 @@ import { paraglideVitePlugin } from "@inlang/paraglide-js";
 const apiTarget = process.env.QUARK_API_TARGET ?? "http://quark-pan.lan";
 
 export default defineConfig({
+  base: "/webui/",
   plugins: [
     paraglideVitePlugin({
       project: "./project.inlang",

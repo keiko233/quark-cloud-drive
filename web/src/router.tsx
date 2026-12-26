@@ -89,6 +89,7 @@ const routeTree = rootRoute.addChildren([
 
 export const router = createRouter({
   routeTree,
+  basepath: "/webui",
   defaultPreload: "intent",
 });
 

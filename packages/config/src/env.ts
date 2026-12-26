@@ -207,6 +207,12 @@ export const VNC_DISPLAY = env["DISPLAY"] ?? ":0";
  */
 export const NOVNC_STATIC_DIR = env["NOVNC_STATIC_DIR"] ?? "";
 
+/**
+ * Optional override for the built WebUI static assets served at `/webui`.
+ * Empty (the default) checks `/opt/quark-app/webui` and `<cwd>/web/dist`.
+ */
+export const WEBUI_STATIC_DIR = env["WEBUI_STATIC_DIR"] ?? "";
+
 export const RECONNECT_INTERVAL_MS = envInt("RECONNECT_INTERVAL_MS", 5_000);
 export const CDP_READY_TIMEOUT_MS = envInt("CDP_READY_TIMEOUT_MS", 30_000);
 export const CDP_READY_POLL_MS = envInt("CDP_READY_POLL_MS", 500);

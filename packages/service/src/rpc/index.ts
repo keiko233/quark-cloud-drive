@@ -13,6 +13,7 @@ import { apiRoutes } from "./router.ts";
 import { handleMcpRequest } from "./mcp.ts";
 import { vncApp } from "./vnc.ts";
 import { devtoolsApp } from "./devtools.ts";
+import { webuiApp } from "./webui.ts";
 
 let activeServer: BunTimeoutCapableServer | null = null;
 
@@ -70,6 +71,8 @@ export const app = new Elysia({
   .use(vncApp)
   // Chrome DevTools page + native Bun WebSocket→CDP proxy bridge.
   .use(devtoolsApp)
+  // Built WebUI SPA (`/webui`).
+  .use(webuiApp)
   // Contracted REST + SSE API surface.
   .use(apiRoutes);
 
@@ -79,7 +82,7 @@ export function startService(): void {
   app.listen(SERVER_PORT);
   activeServer = app.server;
   log.info(
-    `API listening on http://localhost:${SERVER_PORT} (manager: /manager)`,
+    `API listening on http://localhost:${SERVER_PORT} (webui: /webui, manager: /manager)`,
   );
   log.debug(`API docs: http://localhost:${SERVER_PORT}/`);
   log.debug(`OpenAPI spec: http://localhost:${SERVER_PORT}/spec.json`);

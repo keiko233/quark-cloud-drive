@@ -56,6 +56,7 @@ All examples assume the service is running at `http://localhost:3000`.
 | `GET` | `/history` | Recently recorded task history | — |
 | `GET` | `/devtools` | Quark DevTools target picker | — |
 | `GET` | `/vnc` | noVNC login window | — |
+| `GET` | `/webui` | Built WebUI console (SPA) | — |
 | `GET` | `/spec.json` | OpenAPI document | — |
 
 ## Sign-in and account

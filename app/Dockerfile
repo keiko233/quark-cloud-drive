@@ -66,6 +66,17 @@ RUN bun build ./app/src/main.ts --target=bun --minify --outfile=/out/dist/main.j
     NOVNC_DIR=$(bun -e 'import { dirname } from "node:path"; console.log(dirname(dirname(Bun.resolveSync("@novnc/novnc", "/build/packages/service/src"))));') && \
     cp -r "$NOVNC_DIR/core" "$NOVNC_DIR/vendor" /out/novnc/
 
+# Isolated frontend builder stage: compiles the static WebUI bundle served at /webui.
+FROM bun AS web-builder
+
+WORKDIR /build/web
+
+COPY ./web/package.json ./web/bun.lock /build/web/
+RUN bun install --frozen-lockfile
+
+COPY ./web /build/web
+RUN bun run build
+
 FROM docker.io/library/debian:bookworm-slim AS base
 
 ARG ENABLE_HW_GPU=0
@@ -182,6 +193,7 @@ WORKDIR /opt/quark-app
 # assets — no `node_modules` and no runtime TypeScript transpilation.
 COPY --from=app-builder /out/dist /opt/quark-app/dist
 COPY --from=app-builder /out/novnc /opt/quark-app/novnc
+COPY --from=web-builder /build/web/dist /opt/quark-app/webui
 
 RUN chmod +x /opt/quark-app/app/scripts/run-quark.ts /opt/quark-app/app/scripts/launch-quark.ts
 

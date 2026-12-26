@@ -1,4 +1,6 @@
-export const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? "/api";
+export const API_BASE =
+  (import.meta.env.VITE_API_BASE as string | undefined) ??
+  (import.meta.env.DEV ? "/api" : "");
 
 export type ProcessState = "stopped" | "starting" | "running";
 export type LoginState = "logged_in" | "logged_out" | "unknown";

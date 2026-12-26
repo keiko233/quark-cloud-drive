@@ -59,6 +59,9 @@ services:
     cpus: "${DOCKER_CPUS:-2.0}"
     mem_limit: "${DOCKER_MEMORY:-768m}"
     shm_size: "${DOCKER_SHM_SIZE:-256m}"
+    # Keep Wine tmpmap-* mappings, X11 sockets, and runtime temp files off overlayfs.
+    tmpfs:
+      - /tmp:size=${DOCKER_TMP_SIZE:-512m},mode=1777
 
     healthcheck:
       # The app process is the health signal: when Quark is idle-stopped the

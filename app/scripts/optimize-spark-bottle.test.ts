@@ -30,8 +30,10 @@ const SAMPLE_QUARK_RENDERER_HTML =
 type FilterPutTasksFn = (
   storeName: string,
   items: unknown[],
-  flushFn: (item: unknown) => void,
+  flushFn: (items: unknown[]) => void,
 ) => unknown[];
+
+type RemoveTasksFn = (storeName: string, items: unknown[]) => void;
 
 interface FakeClassList {
   add(name: string): void;
@@ -135,6 +137,7 @@ interface FakeWindow {
   __QUARK_SET_RENDER_HIDDEN__?: (hidden: boolean) => boolean;
   __QUARK_FLUSH_IDB__?: () => number;
   __QUARK_FILTER_PUT_TASKS__?: FilterPutTasksFn;
+  __QUARK_REMOVE_TASKS__?: RemoveTasksFn;
 }
 
 function extractRendererPatchScript(html: string): string {
@@ -241,6 +244,7 @@ function buildRendererJsFixture(): string {
     "t.default=function(e,t){const n=e+t;",
     "const r=globalThis.__TEST_OPEN_TX__;",
     "return{",
+    'removeTasks:async function(e){const{tr:t,os:n}=await r("readwrite");e.forEach((e=>{n.delete(e.id)})),t.commit()},',
     'putTasks:async function(e){Date.now();const{tr:t,os:n}=await r("readwrite");e.forEach((e=>{try{n.put(e)}catch(e){console.log("error",e)}})),t.commit()}',
     "};",
     "};",
@@ -250,11 +254,21 @@ function buildRendererJsFixture(): string {
 }
 
 function installFakeTransactionOpener() {
-  const calls: Array<{ mode: string; puts: unknown[]; commits: number }> = [];
+  const calls: Array<{
+    mode: string;
+    puts: unknown[];
+    deletes: unknown[];
+    commits: number;
+  }> = [];
   const g = globalThis as Record<string, unknown>;
   const previous = g.__TEST_OPEN_TX__;
   g.__TEST_OPEN_TX__ = async (mode: string) => {
-    const record = { mode, puts: [] as unknown[], commits: 0 };
+    const record = {
+      mode,
+      puts: [] as unknown[],
+      deletes: [] as unknown[],
+      commits: 0,
+    };
     calls.push(record);
     return {
       tr: {
@@ -265,6 +279,9 @@ function installFakeTransactionOpener() {
       os: {
         put: (item: unknown) => {
           record.puts.push(item);
+        },
+        delete: (id: unknown) => {
+          record.deletes.push(id);
         },
       },
     };
@@ -544,9 +561,9 @@ test("renderer shim IndexedDB filter throttles only download stores and flushes 
   const filter = env.window.__QUARK_FILTER_PUT_TASKS__;
   expect(filter).toBeDefined();
   if (!filter) throw new Error("missing IndexedDB filter hook");
-  const flushed: unknown[] = [];
-  const flushFn = (item: unknown) => {
-    flushed.push(item);
+  const flushed: unknown[][] = [];
+  const flushFn = (items: unknown[]) => {
+    flushed.push(items);
   };
 
   for (const storeName of [
@@ -587,7 +604,7 @@ test("renderer shim IndexedDB filter throttles only download stores and flushes 
   const pausedLatest = { id: "1", status: "pause", progress: 5 };
   expect(filter("download", [pausedLatest], flushFn)).toEqual([]);
   expect(env.window.__QUARK_FLUSH_IDB__!()).toBe(1);
-  expect(flushed).toEqual([pausedLatest]);
+  expect(flushed).toEqual([[pausedLatest]]);
   expect(env.window.__QUARK_FLUSH_IDB__!()).toBe(0);
 
   env.clock.advance(100);
@@ -603,7 +620,32 @@ test("renderer shim IndexedDB filter throttles only download stores and flushes 
   const dirProgress = { id: "dir-1", status: "running", progress: 2 };
   expect(filter("download:dir", [dirProgress], flushFn)).toEqual([]);
   expect(env.window.__QUARK_FLUSH_IDB__!()).toBe(1);
-  expect(flushed).toEqual([pausedLatest, dirProgress]);
+  expect(flushed).toEqual([[pausedLatest], [dirProgress]]);
+
+  // Batch multiple pending items sharing the same flushFn into one call, and
+  // verify removeTasks drops pending items and clears throttle state.
+  env.clock.advance(100);
+  const batchA1 = { id: "b1", status: "running", progress: 1 };
+  const batchB1 = { id: "b2", status: "running", progress: 1 };
+  expect(filter("download", [batchA1, batchB1], flushFn)).toEqual([
+    batchA1,
+    batchB1,
+  ]);
+  env.clock.advance(100);
+  const batchA2 = { id: "b1", status: "running", progress: 2 };
+  const batchB2 = { id: "b2", status: "running", progress: 2 };
+  expect(filter("download", [batchA2, batchB2], flushFn)).toEqual([]);
+  expect(env.window.__QUARK_FLUSH_IDB__!()).toBe(2);
+  expect(flushed[flushed.length - 1]).toEqual([batchA2, batchB2]);
+
+  env.clock.advance(100);
+  const batchA3 = { id: "b1", status: "running", progress: 3 };
+  expect(filter("download", [batchA3], flushFn)).toEqual([]);
+  env.window.__QUARK_REMOVE_TASKS__!("download", [{ id: "b1" }]);
+  expect(env.window.__QUARK_FLUSH_IDB__!()).toBe(0);
+  expect(flushed).toHaveLength(3);
+  const readded = { id: "b1", status: "running", progress: 0 };
+  expect(filter("download", [readded], flushFn)).toEqual([readded]);
 });
 
 test("renderer shim IndexedDB filter flushes pending items on timers and page lifecycle events", () => {
@@ -614,9 +656,9 @@ test("renderer shim IndexedDB filter flushes pending items on timers and page li
   });
   const timerFilter = timerEnv.window.__QUARK_FILTER_PUT_TASKS__;
   if (!timerFilter) throw new Error("missing IndexedDB filter hook");
-  const timerFlushed: unknown[] = [];
-  const timerFlushFn = (item: unknown) => {
-    timerFlushed.push(item);
+  const timerFlushed: unknown[][] = [];
+  const timerFlushFn = (items: unknown[]) => {
+    timerFlushed.push(items);
   };
   const first = { id: "t", status: "running", n: 1 };
   expect(timerFilter("download", [first], timerFlushFn)).toEqual([first]);
@@ -626,7 +668,7 @@ test("renderer shim IndexedDB filter flushes pending items on timers and page li
   timerEnv.clock.advance(999);
   expect(timerFlushed).toEqual([]);
   timerEnv.clock.advance(1);
-  expect(timerFlushed).toEqual([latest]);
+  expect(timerFlushed).toEqual([[latest]]);
   expect(timerEnv.window.__QUARK_FLUSH_IDB__!()).toBe(0);
 
   const eventEnv = runRendererShim(patched.code, {
@@ -634,9 +676,9 @@ test("renderer shim IndexedDB filter flushes pending items on timers and page li
   });
   const eventFilter = eventEnv.window.__QUARK_FILTER_PUT_TASKS__;
   if (!eventFilter) throw new Error("missing IndexedDB filter hook");
-  const eventFlushed: unknown[] = [];
-  const eventFlushFn = (item: unknown) => {
-    eventFlushed.push(item);
+  const eventFlushed: unknown[][] = [];
+  const eventFlushFn = (items: unknown[]) => {
+    eventFlushed.push(items);
   };
   expect(
     eventFilter("download", [{ id: "a", status: "running", n: 1 }], eventFlushFn),
@@ -645,12 +687,12 @@ test("renderer shim IndexedDB filter flushes pending items on timers and page li
   const pendingA = { id: "a", status: "running", n: 2 };
   expect(eventFilter("download", [pendingA], eventFlushFn)).toEqual([]);
   eventEnv.window.emit("beforeunload");
-  expect(eventFlushed).toEqual([pendingA]);
+  expect(eventFlushed).toEqual([[pendingA]]);
   eventEnv.clock.advance(1000);
   const pendingA2 = { id: "a", status: "running", n: 3 };
   expect(eventFilter("download", [pendingA2], eventFlushFn)).toEqual([]);
   eventEnv.window.emit("pagehide");
-  expect(eventFlushed).toEqual([pendingA, pendingA2]);
+  expect(eventFlushed).toEqual([[pendingA], [pendingA2]]);
 
   const zeroEnv = runRendererShim(patched.code, {
     env: { QUARK_IDB_THROTTLE_MS: "0" },
@@ -670,6 +712,7 @@ test("renderer shim IndexedDB filter flushes pending items on timers and page li
 test("patchQuarkRendererJs captures the outer store name and skips empty writes", async () => {
   const g = globalThis as Record<string, unknown>;
   const originalHook = g.__QUARK_FILTER_PUT_TASKS__;
+  const originalRemoveHook = g.__QUARK_REMOVE_TASKS__;
   const fakeTx = installFakeTransactionOpener();
   try {
     const fixture = buildRendererJsFixture();
@@ -677,6 +720,7 @@ test("patchQuarkRendererJs captures the outer store name and skips empty writes"
     expect(patched.changed).toBe(true);
     expect(() => new Function(patched.code)).not.toThrow();
     expect(patched.code).toContain("const __quarkStoreName=e;");
+    expect(patched.code).toContain("__QUARK_REMOVE_TASKS__");
 
     const makeDboModule = new Function(
       `${patched.code};return makeDboModule;`,
@@ -684,10 +728,14 @@ test("patchQuarkRendererJs captures the outer store name and skips empty writes"
       default: (
         storeName: string,
         suffix: string,
-      ) => { putTasks: (items: unknown[]) => Promise<void> };
+      ) => {
+        putTasks: (items: unknown[]) => Promise<void>;
+        removeTasks: (items: Array<{ id: string }>) => Promise<void>;
+      };
     };
 
     delete g.__QUARK_FILTER_PUT_TASKS__;
+    delete g.__QUARK_REMOVE_TASKS__;
     const downloadDbo = makeDboModule().default("download", "x");
     const originalItems = [{ id: "1", status: "running" }];
     await downloadDbo.putTasks(originalItems);
@@ -695,19 +743,24 @@ test("patchQuarkRendererJs captures the outer store name and skips empty writes"
     expect(fakeTx.calls[0]).toEqual({
       mode: "readwrite",
       puts: originalItems,
+      deletes: [],
       commits: 1,
     });
 
     const hookCalls: Array<{ storeName: string; items: unknown[] }> = [];
-    const flushFns: Array<(item: unknown) => void> = [];
+    const removeCalls: Array<{ storeName: string; items: unknown[] }> = [];
+    const flushFns: Array<(items: unknown[]) => void> = [];
     g.__QUARK_FILTER_PUT_TASKS__ = (
       storeName: string,
       items: unknown[],
-      flushFn: (item: unknown) => void,
+      flushFn: (items: unknown[]) => void,
     ) => {
       hookCalls.push({ storeName, items });
       flushFns.push(flushFn);
       return [];
+    };
+    g.__QUARK_REMOVE_TASKS__ = (storeName: string, items: unknown[]) => {
+      removeCalls.push({ storeName, items });
     };
 
     const pendingItems = [{ id: "2", status: "running" }];
@@ -718,12 +771,24 @@ test("patchQuarkRendererJs captures the outer store name and skips empty writes"
     expect(pendingItems).toEqual([{ id: "2", status: "running" }]);
     expect(fakeTx.calls).toHaveLength(1);
 
-    const flushedItem = { id: "2", status: "running", progress: 99 };
-    flushFns[0]!(flushedItem);
+    const flushedItems = [
+      { id: "2", status: "running", progress: 99 },
+      { id: "3", status: "running", progress: 50 },
+    ];
+    flushFns[0]!(flushedItems);
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(fakeTx.calls).toHaveLength(2);
-    expect(fakeTx.calls[1]!.puts).toEqual([flushedItem]);
+    expect(fakeTx.calls[1]!.puts).toEqual(flushedItems);
+    expect(fakeTx.calls[1]!.deletes).toEqual([]);
     expect(fakeTx.calls[1]!.commits).toBe(1);
+
+    await downloadDbo.removeTasks([{ id: "2" }]);
+    expect(removeCalls).toEqual([
+      { storeName: "download", items: [{ id: "2" }] },
+    ]);
+    expect(fakeTx.calls).toHaveLength(3);
+    expect(fakeTx.calls[2]!.deletes).toEqual(["2"]);
+    expect(fakeTx.calls[2]!.commits).toBe(1);
 
     g.__QUARK_FILTER_PUT_TASKS__ = (storeName: string, items: unknown[]) => {
       hookCalls.push({ storeName, items });
@@ -733,8 +798,8 @@ test("patchQuarkRendererJs captures the outer store name and skips empty writes"
     const uploadItems = [{ id: "u", status: "running" }];
     await uploadDbo.putTasks(uploadItems);
     expect(hookCalls[hookCalls.length - 1]!.storeName).toBe("upload");
-    expect(fakeTx.calls).toHaveLength(3);
-    expect(fakeTx.calls[2]!.puts).toEqual(uploadItems);
+    expect(fakeTx.calls).toHaveLength(4);
+    expect(fakeTx.calls[3]!.puts).toEqual(uploadItems);
 
     const second = patchQuarkRendererJs(patched.code);
     expect(second.changed).toBe(false);
@@ -760,6 +825,8 @@ test("patchQuarkRendererJs captures the outer store name and skips empty writes"
   } finally {
     if (originalHook === undefined) delete g.__QUARK_FILTER_PUT_TASKS__;
     else g.__QUARK_FILTER_PUT_TASKS__ = originalHook;
+    if (originalRemoveHook === undefined) delete g.__QUARK_REMOVE_TASKS__;
+    else g.__QUARK_REMOVE_TASKS__ = originalRemoveHook;
     fakeTx.restore();
   }
 });

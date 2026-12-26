@@ -401,33 +401,50 @@ try{clearInterval(idbTimer);}catch(idbTimerErr){}
 idbTimer=null;
 }
 };
-var flushKey=function(key,now){
-if(!hasOwn(idbPending,key))return false;
+var flushKeys=function(keys,now){
+var groups=[];
+var count=0;
+for(var i=0;i<keys.length;i++){
+var key=keys[i];
+if(!hasOwn(idbPending,key))continue;
 var entry=idbPending[key];
 delete idbPending[key];
 var state=idbStates[key];
 if(!state){state=idbStates[key]={lastStatus:undefined,lastFlushedAt:0};}
 state.lastStatus=entry.item?entry.item.status:undefined;
 state.lastFlushedAt=now;
-try{entry.flushFn(entry.item);}catch(flushErr){}
-return true;
+count++;
+var group=null;
+for(var g=0;g<groups.length;g++){
+if(groups[g].flushFn===entry.flushFn){group=groups[g];break;}
+}
+if(!group){group={flushFn:entry.flushFn,items:[]};groups.push(group);}
+group.items.push(entry.item);
+}
+for(var j=0;j<groups.length;j++){
+try{groups[j].flushFn(groups[j].items);}catch(flushErr){}
+}
+return count;
 };
 var flushAllPending=function(){
 var now=Date.now();
-var count=0;
+var keys=[];
 for(var key in idbPending){
-if(hasOwn(idbPending,key)&&flushKey(key,now))count++;
+if(hasOwn(idbPending,key))keys.push(key);
 }
+var count=flushKeys(keys,now);
 stopIdbTimer();
 return count;
 };
 var tickPending=function(){
 var now=Date.now();
+var due=[];
 for(var key in idbPending){
 if(!hasOwn(idbPending,key))continue;
 var state=idbStates[key];
-if(!state||now-state.lastFlushedAt>=throttleMs)flushKey(key,now);
+if(!state||now-state.lastFlushedAt>=throttleMs)due.push(key);
 }
+if(due.length>0)flushKeys(due,now);
 if(pendingCount()===0)stopIdbTimer();
 };
 var ensureIdbTimer=function(){
@@ -437,6 +454,20 @@ if(!(tickMs>0))tickMs=2000;
 idbTimer=setInterval(tickPending,tickMs);
 };
 win.__QUARK_FLUSH_IDB__=function(){return flushAllPending();};
+win.__QUARK_REMOVE_TASKS__=function(storeName,items){
+try{
+if(!items||typeof items.length!=="number")return;
+if(storeName!=="download"&&storeName!=="download:dir")return;
+for(var i=0;i<items.length;i++){
+var item=items[i];
+if(!item||item.id===undefined||item.id===null)continue;
+var key=storeName+":"+String(item.id);
+if(hasOwn(idbPending,key))delete idbPending[key];
+if(hasOwn(idbStates,key))delete idbStates[key];
+}
+if(pendingCount()===0)stopIdbTimer();
+}catch(removeErr){}
+};
 win.__QUARK_FILTER_PUT_TASKS__=function(storeName,items,flushFn){
 try{
 if(!items||typeof items.length!=="number")return items;
@@ -507,13 +538,14 @@ export function patchQuarkRendererJs(source: string): {
 } {
   if (
     source.includes("__quarkStoreName") ||
-    source.includes("__QUARK_FILTER_PUT_TASKS__")
+    source.includes("__QUARK_FILTER_PUT_TASKS__") ||
+    source.includes("__QUARK_REMOVE_TASKS__")
   ) {
     return { code: source, changed: false };
   }
 
   const putTasksRegex =
-    /putTasks:async function\(([A-Za-z_$][\w$]*)\)\{Date\.now\(\);const\{tr:([A-Za-z_$][\w$]*),os:([A-Za-z_$][\w$]*)\}=await ([A-Za-z_$][\w$]*)\(["']readwrite["']\);([A-Za-z_$][\w$]*)\.forEach\(\(([A-Za-z_$][\w$]*)=>\{try\{([A-Za-z_$][\w$]*)\.put\(\6\)\}catch\(([A-Za-z_$][\w$]*)\)\{console\.log\(["']error["'],\8\)\}\}\)\),\2\.commit\(\)\}/g;
+    /putTasks:async function\(([A-Za-z_$][\w$]*)\)\{Date\.now\(\);const\{tr:([A-Za-z_$][\w$]*),os:([A-Za-z_$][\w$]*)\}=await ([A-Za-z_$][\w$]*)\(["']readwrite["']\);\1\.forEach\(\(([A-Za-z_$][\w$]*)=>\{try\{\3\.put\(\5\)\}catch\(([A-Za-z_$][\w$]*)\)\{console\.log\(["']error["'],\6\)\}\}\)\),\2\.commit\(\)\}/g;
   const putMatches = Array.from(source.matchAll(putTasksRegex));
   if (putMatches.length === 0) {
     return { code: source, changed: false };
@@ -536,6 +568,20 @@ export function patchQuarkRendererJs(source: string): {
     requiredFactories.add(enclosing.index ?? 0);
   }
 
+  const removeTasksRegex =
+    /removeTasks:async function\(([A-Za-z_$][\w$]*)\)\{const\{tr:([A-Za-z_$][\w$]*),os:([A-Za-z_$][\w$]*)\}=await ([A-Za-z_$][\w$]*)\(["']readwrite["']\);\1\.forEach\(\(([A-Za-z_$][\w$]*)=>\{\3\.delete\(\5\.id\)\}\)\),\2\.commit\(\)\}/g;
+  const removeMatches = Array.from(source.matchAll(removeTasksRegex)).filter(
+    (removeMatch) => {
+      const removeIndex = removeMatch.index ?? 0;
+      let enclosing: RegExpMatchArray | undefined;
+      for (const factoryMatch of factoryMatches) {
+        if ((factoryMatch.index ?? 0) < removeIndex) enclosing = factoryMatch;
+        else break;
+      }
+      return enclosing !== undefined && requiredFactories.has(enclosing.index ?? 0);
+    },
+  );
+
   const replacements: Array<{ start: number; end: number; text: string }> = [];
 
   for (const factoryMatch of factoryMatches) {
@@ -552,6 +598,32 @@ export function patchQuarkRendererJs(source: string): {
     });
   }
 
+  for (const removeMatch of removeMatches) {
+    const start = removeMatch.index ?? 0;
+    const itemParam = removeMatch[1]!;
+    const trVar = removeMatch[2]!;
+    const osVar = removeMatch[3]!;
+    const openFn = removeMatch[4]!;
+    const entryVar = removeMatch[5]!;
+    const text = [
+      `removeTasks:async function(${itemParam}){`,
+      "try{",
+      'if(typeof globalThis!=="undefined"&&typeof globalThis.__QUARK_REMOVE_TASKS__==="function"){',
+      `globalThis.__QUARK_REMOVE_TASKS__(__quarkStoreName,${itemParam});`,
+      "}",
+      "}catch(__quarkRemoveErr){}",
+      `const{tr:${trVar},os:${osVar}}=await ${openFn}("readwrite");`,
+      `${itemParam}.forEach((${entryVar}=>{${osVar}.delete(${entryVar}.id)})),`,
+      `${trVar}.commit()`,
+      "}",
+    ].join("");
+    replacements.push({
+      start,
+      end: start + removeMatch[0].length,
+      text,
+    });
+  }
+
   for (const putMatch of putMatches) {
     const start = putMatch.index ?? 0;
     const itemParam = putMatch[1]!;
@@ -564,7 +636,7 @@ export function patchQuarkRendererJs(source: string): {
       `let __quarkItems=${itemParam};`,
       "try{",
       'if(typeof globalThis!=="undefined"&&typeof globalThis.__QUARK_FILTER_PUT_TASKS__==="function"){',
-      `__quarkItems=globalThis.__QUARK_FILTER_PUT_TASKS__(__quarkStoreName,${itemParam},function(__quarkFlushItem){try{Promise.resolve(${openFn}("readwrite")).then(function(__quarkFlushTx){try{if(__quarkFlushTx&&__quarkFlushTx.os&&__quarkFlushTx.os.put){__quarkFlushTx.os.put(__quarkFlushItem)}}catch(__quarkFlushErr){console.log("error",__quarkFlushErr)}try{if(__quarkFlushTx&&__quarkFlushTx.tr&&__quarkFlushTx.tr.commit){__quarkFlushTx.tr.commit()}}catch(__quarkFlushErr){console.log("error",__quarkFlushErr)}}).catch(function(__quarkFlushErr){console.log("error",__quarkFlushErr)})}catch(__quarkFlushErr){console.log("error",__quarkFlushErr)}});`,
+      `__quarkItems=globalThis.__QUARK_FILTER_PUT_TASKS__(__quarkStoreName,${itemParam},function(__quarkFlushItems){try{const __quarkBatch=Array.isArray(__quarkFlushItems)?__quarkFlushItems:[__quarkFlushItems];if(!__quarkBatch.length)return;Promise.resolve(${openFn}("readwrite")).then(function(__quarkFlushTx){try{if(__quarkFlushTx&&__quarkFlushTx.os&&__quarkFlushTx.os.put){__quarkBatch.forEach(function(__quarkFlushItem){try{__quarkFlushTx.os.put(__quarkFlushItem)}catch(__quarkFlushErr){console.log("error",__quarkFlushErr)}})}}catch(__quarkFlushErr){console.log("error",__quarkFlushErr)}try{if(__quarkFlushTx&&__quarkFlushTx.tr&&__quarkFlushTx.tr.commit){__quarkFlushTx.tr.commit()}}catch(__quarkFlushErr){console.log("error",__quarkFlushErr)}}).catch(function(__quarkFlushErr){console.log("error",__quarkFlushErr)})}catch(__quarkFlushErr){console.log("error",__quarkFlushErr)}});`,
       "}",
       "}catch(__quarkFilterErr){",
       `__quarkItems=${itemParam};`,
